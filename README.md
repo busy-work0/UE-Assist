@@ -2,11 +2,11 @@
 
 **[Français](#français) · [English](#english)**
 
-Plugin **Editor** pour Unreal Engine 5.8 : un assistant IA qui pilote l'éditeur depuis un seul panneau, avec un modèle **local** (GGUF via llama.cpp) par défaut et des fournisseurs **en ligne** en option.
+Plugin **Editor** pour Unreal Engine 5.8 : un assistant IA qui pilote l'éditeur depuis un seul panneau. Chat avec mémoire et pièces jointes, modèle **local** par défaut (texte, code, vision, images), fournisseurs **en ligne** en option.
 
-An **Editor** plugin for Unreal Engine 5.8: an AI assistant that drives the editor from a single panel, with a **local** model (GGUF through llama.cpp) by default and optional **online** providers.
+An **Editor** plugin for Unreal Engine 5.8: an AI assistant that drives the editor from a single panel. Chat with memory and attachments, **local** models by default (text, code, vision, images), optional **online** providers.
 
-> Pré-alpha / pre-alpha (0.5.1) · Windows x64 · Unreal Engine 5.8 · [MIT](LICENSE)
+> Pré-alpha / pre-alpha (0.6.0) · Windows x64 · Unreal Engine 5.8 · [MIT](LICENSE)
 
 ---
 
@@ -14,23 +14,26 @@ An **Editor** plugin for Unreal Engine 5.8: an AI assistant that drives the edit
 
 ### Ce que fait le plugin
 
-- **Local par défaut** : modèles GGUF servis par `llama-server` (llama.cpp), réglés automatiquement selon le PC (couches sur le GPU, contexte, threads). Aucune requête ne quitte la machine tant que le projet ne l'autorise pas.
-- **En ligne si tu le choisis** : Anthropic (Claude), tout fournisseur compatible OpenAI (OpenAI, OpenRouter, Mistral, DeepSeek, Groq...), et des services d'image, de vidéo ou de 3D décrits par des fichiers JSON (exemples fournis : Seedance, Meshy).
+- **Chat avec mémoire** : en `Texte / Code`, la conversation continue d'un message à l'autre (le modèle se souvient des échanges précédents). Bouton `Nouvelle conversation` pour repartir de zéro ; l'Historique rouvre une ancienne conversation.
+- **Pièces jointes** : images, PDF, documents texte et fichiers de code, envoyés comme références avec le message (et avec les plans, scripts et code).
+- **Local par défaut** : modèles GGUF servis par `llama-server` (llama.cpp), réglés automatiquement selon le PC. Les modèles **vision** lisent les images jointes (projecteur `mmproj` chargé tout seul). Aucune requête ne quitte la machine tant que le projet ne l'autorise pas.
+- **Images générées en local** avec stable-diffusion.cpp (Stable Diffusion 1.x/2.x, SDXL, SD-Turbo, SD3.5, Flux, Qwen-Image, Z-Image...), importées en textures.
+- **En ligne si tu le choisis** : Anthropic (Claude), tout fournisseur compatible OpenAI, et des services d'image, de vidéo ou de 3D décrits en JSON (exemples fournis : Seedance, Meshy).
 - **Rien n'est appliqué sans toi** : plans d'actions Unreal, scripts Python et code C++ sont d'abord affichés (diff pour le code), puis appliqués par `APPLIQUER`, dans une transaction annulable (Ctrl+Z) ou avec une copie de sauvegarde.
-- **Corrections automatiques bornées** : si un script lève une exception ou si le code ne compile pas, le modèle reçoit l'erreur exacte et corrige, dans une limite fixée par les règles du projet.
-- **File de tâches persistante**, mémoire du projet, scores de réussite mesurés par fournisseur.
-- **Agents externes** : les outils du plugin sont publiés dans le Toolset Registry d'UE 5.8, donc utilisables par le serveur Unreal MCP et l'AI Assistant d'Epic, avec les mêmes validations.
+- **Corrections automatiques bornées**, puis escalade en ligne automatique (option) si le modèle local n'y arrive pas.
+- **File de tâches persistante** avec `PAUSE` / `REPRENDRE` et `ANNULER`, mémoire du projet, scores de réussite mesurés.
+- **Agents externes** : les outils du plugin sont publiés dans le Toolset Registry d'UE 5.8 (serveur Unreal MCP, AI Assistant d'Epic), avec les mêmes validations.
 
 ### Prérequis
 
 - Windows 10/11 x64, Unreal Engine **5.8** (projet Blueprint ou C++).
 - Pour compiler depuis les sources seulement : un projet **C++** et Visual Studio 2022 avec les outils C++ pour Unreal.
-- Un modèle GGUF (par exemple un modèle 7–9B quantifié en Q4/Q5). Aucun modèle n'est fourni.
-- GPU conseillé : NVIDIA (CUDA), ou toute carte compatible Vulkan (AMD, Intel). Sans GPU, le modèle tourne sur le CPU.
+- Un modèle GGUF (voir [Modèles compatibles](#modèles-compatibles)). Aucun modèle n'est fourni.
+- GPU conseillé : NVIDIA (CUDA), ou toute carte compatible Vulkan (AMD, Intel). Sans GPU, tout tourne sur le CPU (lentement).
 
 ### Installation
 
-**Version prête à l'emploi (conseillée)** : télécharger `UEAssist-<version>-UE5.8-Win64.zip` dans les [Releases](https://github.com/busy-work0/UE-Assist/releases), l'extraire dans `<Projet>/Plugins/` (on obtient `<Projet>/Plugins/UEAssist/UEAssist.uplugin`), puis passer à l'étape 4. Déjà compilé, llama.cpp inclus, marche aussi avec un projet Blueprint.
+**Version prête à l'emploi (conseillée)** : télécharger `UEAssist-<version>-UE5.8-Win64.zip` dans les [Releases](https://github.com/busy-work0/UE-Assist/releases), l'extraire dans `<Projet>/Plugins/` (on obtient `<Projet>/Plugins/UEAssist/UEAssist.uplugin`), puis passer à l'étape 4. Déjà compilé, llama.cpp et stable-diffusion.cpp (Vulkan) inclus, marche aussi avec un projet Blueprint.
 
 **Depuis les sources** :
 
@@ -39,17 +42,16 @@ An **Editor** plugin for Unreal Engine 5.8: an AI assistant that drives the edit
    cd <Projet>\Plugins
    git clone https://github.com/busy-work0/UE-Assist.git UEAssist
    ```
-2. Télécharger llama.cpp (builds officiels [ggml-org/llama.cpp b11146](https://github.com/ggml-org/llama.cpp/releases/tag/b11146), vérifiés par SHA-256) :
+2. Télécharger les moteurs (builds officiels, empreintes SHA-256 vérifiées ; trop gros pour Git) :
    ```
    powershell -ExecutionPolicy Bypass -File UEAssist\Tools\Get-LlamaCpp.ps1
+   powershell -ExecutionPolicy Bypass -File UEAssist\Tools\Get-StableDiffusionCpp.ps1
    ```
-   Cela installe `ThirdParty/llama.cpp/win64-cuda` (NVIDIA, environ 700 Mo) et `win64-vulkan` (toutes cartes, environ 80 Mo).
-   `-Build vulkan` n'installe que Vulkan. Ces fichiers ne sont pas dans le dépôt (trop gros pour Git).
+   - llama.cpp [b12810](https://github.com/ggml-org/llama.cpp/releases/tag/b12810) : `win64-cuda` (NVIDIA, environ 800 Mo) et `win64-vulkan` (toutes cartes, environ 90 Mo). `-Build vulkan` pour Vulkan seul.
+   - stable-diffusion.cpp (optionnel, images locales) : Vulkan par défaut (environ 90 Mo) ; `-Build cuda` pour la version CUDA, plus rapide sur NVIDIA (environ 1 Go).
 3. Ouvrir le projet : Unreal propose de compiler le plugin. Il active aussi `Python Editor Script Plugin` et `Toolset Registry`.
    Sur une machine avec 16 Go de RAM, limiter UBT à 2 compilations parallèles (`%APPDATA%\Unreal Engine\UnrealBuildTool\BuildConfiguration.xml`).
-4. Au premier lancement, **l'assistant de configuration** s'ouvre (aussi via le bouton `Assistant` du panneau) :
-   détection du GPU, de la RAM et de llama.cpp ; choix du modèle (avec une estimation « tient dans la VRAM ») ; test optionnel du modèle ;
-   choix d'un jeu de règles (**Prudent**, **Standard** ou **Libre**), du dossier où l'IA peut écrire et de l'autorisation des fournisseurs en ligne. Rien n'est téléchargé.
+4. Au premier lancement, **l'assistant de configuration** s'ouvre (aussi via le bouton `Assistant`) : GPU, RAM, llama.cpp, choix du modèle (avec une estimation « tient dans la VRAM ») et test optionnel, jeu de règles (**Prudent**, **Standard** ou **Libre**), dossier où l'IA peut écrire, autorisation des fournisseurs en ligne. Boutons `Mettre à jour llama.cpp` et `Installer la génération d'images`.
 5. Ouvrir **Tools > UE Assist**. Pour essayer les actions Unreal sans risque : bouton `Niveau bac à sable`.
 
 Pour utiliser le plugin dans plusieurs projets sans le recopier, le placer dans `Engine/Plugins/`.
@@ -59,14 +61,62 @@ Pour utiliser le plugin dans plusieurs projets sans le recopier, le placer dans 
 | Élément | Rôle |
 |---|---|
 | **Moteur** | `Local`, `En ligne` (bloqué tant que le projet ne l'autorise pas), `Auto (scores)` si activé |
-| **Type** | `Texte / Code`, `Actions Unreal`, `Script Python`, `Code C++`, `Image`, `Vidéo`, `Modèle 3D` |
+| **Type** | `Texte / Code` (chat), `Actions Unreal`, `Script Python`, `Code C++`, `Image`, `Vidéo`, `Modèle 3D` |
 | **Rôle** (local, texte) | `Auto`, `Planificateur`, `Codeur`, `Équipe locale` (plan puis code, même modèle) |
-| **Modèle / Profil** | modèle GGUF actif (`Parcourir...` pour un fichier n'importe où) ; profil `Rapide`, `Équilibré` ou `Qualité` |
-| `LANCER` / `AJOUTER À LA FILE` | lance la tâche, ou la met en file si une autre tourne |
+| **Modèle / Profil** | modèle GGUF actif (`[vision]` s'il a un projecteur ; `Parcourir...` pour un fichier n'importe où) ; profil `Rapide`, `Équilibré` ou `Qualité` |
+| `Joindre...` / `Retirer` | pièces jointes du prochain message |
+| `Nouvelle conversation` | le modèle oublie les échanges précédents (ils restent dans l'Historique) |
+| `LANCER` / `AJOUTER À LA FILE` | envoie le message, ou le met en file si une tâche tourne |
 | `PLAN SEUL` | plan, invariants et tests, sans implémentation |
 | `APPLIQUER` / `REJETER` | décision sur la proposition affichée |
 | `ANNULER` | arrête la tâche en cours (la file continue) |
-| Onglet **Historique** | toutes les tâches : `Voir`, `Retirer`, `Relancer`, `En ligne` (escalade), `Restaurer` (code) ; scores ; rapport des assets IA |
+| `PAUSE` / `REPRENDRE` | la tâche en cours se termine, les suivantes attendent |
+| Onglet **Historique** | toutes les tâches : `Voir` (rouvre aussi la conversation), `Retirer`, `Relancer`, `En ligne` (escalade), `Restaurer` (code) ; scores ; rapport des assets IA |
+
+### Chat et pièces jointes
+
+- Chaque message `Texte / Code` reçoit l'historique de la conversation. Quand il devient trop long pour le contexte du modèle, les échanges les plus anciens sont retirés en premier (réglage *Chat > Taille max de l'historique*).
+- **Documents et code** (`.txt .md .json .ini .csv .log .xml .yaml .cpp .h .cs .py .usf...`) : le texte est ajouté au message (60 000 caractères max par fichier).
+- **Images** (`.png .jpg .webp .gif`, 8 Mo max) : lues par un modèle vision local (voir ci-dessous) ou en ligne (Claude, modèles OpenAI vision).
+- **PDF** (20 Mo max) : lus en ligne par Anthropic et l'API officielle d'OpenAI. En local, exporte-les d'abord en `.txt` ou `.md`.
+- Le panneau prévient quand une image est jointe à un modèle local qui ne sait pas la lire.
+
+### Modèles compatibles
+
+**Texte et code (local)** : toute famille que llama.cpp lit en GGUF, en version *instruct* : Llama, Qwen, Mistral, Gemma, Phi, DeepSeek, GLM, Granite, OLMo... y compris les modèles MoE et « thinking ».
+- Un modèle trop récent pour le llama.cpp du plugin (« unknown model architecture ») est signalé clairement : bouton `Assistant > Mettre à jour llama.cpp`, ou `Tools\Get-LlamaCpp.ps1 -Tag latest`, ou un autre `llama-server.exe` dans les réglages.
+- Les modèles *base* (non instruct) ne suivent pas les consignes : à éviter.
+
+**Vision (local)** : un modèle vision avec son fichier `mmproj*.gguf` **dans le même dossier** (Gemma 3, Qwen2.5-VL / Qwen3-VL, Mistral Small 3.x, MiniCPM-V, LLaVA...). Le projecteur est trouvé et chargé automatiquement (réglage *Local > Vision* pour en choisir un autre). S'il ne correspond pas au modèle, le modèle est relancé sans la vision.
+
+**Images (local)** : un modèle dans *Réglages > Média > Image locale* :
+- en un seul fichier (`.safetensors`, `.gguf`, `.ckpt`) : Stable Diffusion 1.x/2.x, SDXL, SD-Turbo, SDXL-Turbo ;
+- en plusieurs fichiers (section *Avancé* : modèle de diffusion, VAE, encodeurs CLIP-L / T5-XXL / LLM) : SD3.5, Flux, Chroma, Qwen-Image, Z-Image...
+- Taille, étapes et CFG se règlent au même endroit (SD-Turbo : 512x512, 4 étapes, CFG 1). Chaque image est importée en texture `T_AI_*` sous `<racine>/Generated/Images` et tracée dans `UE_ASSIST/ai_assets.json`.
+
+**Qualité des petits modèles** : un modèle sous 7B charge et répond, mais rate plus souvent les plans, scripts et code. Le panneau le signale ; solutions : un modèle de 7B ou plus, le moteur `En ligne`, ou *Réglages > Équipe > Escalade automatique en ligne* (la même demande repart en ligne quand le local échoue, si le projet l'autorise et qu'une clé est configurée).
+
+### Mémoire : GPU, RAM et disque
+
+Rien n'est jamais bloqué faute de mémoire : le plugin répartit le modèle pour qu'il passe, quitte à être lent.
+
+- Autant de couches que possible sur le GPU (en gardant une marge pour Unreal), le reste en RAM. Le fichier GGUF est « mappé » : ce qui ne tient ni en VRAM ni en RAM est relu depuis le disque à la demande.
+- Avant le chargement, le plugin estime la répartition (Go sur le GPU / en RAM / lus depuis le disque) et la **vitesse** (tokens/s, durée d'une réponse de 300 tokens). L'assistant l'affiche pour chaque modèle ; le panneau la rappelle.
+- Si le modèle sera lent (lecture depuis le disque, ou moins de 2 tokens/s estimés), une fenêtre montre l'estimation et demande s'il faut **continuer quand même** (une fois par modèle et par session ; réglage *Local > Prévenir avant de charger un modèle lent*). Oui : le modèle se charge et fonctionne lentement. Non : rien n'est chargé, tu choisis un autre modèle ou le moteur en ligne.
+- Une fois chargé, la vitesse réelle mesurée remplace l'estimation.
+
+```
+budget      = VRAM libre - marge Unreal - buffers de calcul (350 Mo + 0,03 Mo par token de contexte) - projecteur vision
+par couche  = taille moyenne d'une couche + cache KV
+couches GPU = clamp(floor(budget / par couche), 0, nb_couches)
+threads     = coeurs physiques - 2
+```
+
+- Le plugin essaie le build CUDA puis Vulkan et garde le premier qui voit un GPU (une carte dédiée avant un GPU intégré), sinon le CPU.
+- Si le chargement manque de mémoire : contexte ÷ 2, puis cache KV q8_0, puis -25 % de couches, puis CPU.
+- Profil `Rapide` (contexte 4096, cache KV q8_0, flash attention) pour les petits PC ; MoE : option `--n-cpu-moe` conseillée.
+- Le modèle est déchargé pendant Play In Editor, et avant une génération d'image locale (réglage), puis rechargé à la demande suivante.
+- Images locales : stable-diffusion.cpp place les poids sur le GPU, puis en RAM, puis sur le disque selon la mémoire libre. Si la mémoire manque quand même, le plugin réessaie tout seul, de plus en plus lentement : poids en RAM, puis encodeurs et VAE sur le CPU, puis tout sur le CPU ; le niveau qui a marché est réutilisé ensuite. La durée de la génération précédente est affichée comme estimation.
 
 ### Jeux de règles
 
@@ -86,31 +136,18 @@ Les règles dures (validation des plans, des chemins, du routage) sont appliqué
 ### Scripts Python et code C++
 
 - **Script Python** : le modèle répond `{summary, script}` (sortie JSON contrainte) avec un mémo d'API UE 5.8 vérifié par les tests. Le script s'affiche avec des avertissements (subprocess, suppression d'assets, réseau...), puis `APPLIQUER` l'exécute dans une transaction. Une exception renvoie l'erreur au modèle, jusqu'à la limite d'exécutions.
-- **Code C++** : le modèle peut lire jusqu'à 8 fichiers source, puis écrit des fichiers complets. Les chemins sont vérifiés (dossiers autorisés, `.h/.hpp/.cpp/.inl` uniquement, jamais `Build.cs`, `Target.cs`, `.uproject`, `Intermediate`, `Binaries`). Le panneau montre le diff ; `APPLIQUER` sauvegarde les originaux dans `Saved/UE_ASSIST/backups/<tâche>`.
-- **Compilation** : Live Coding sans fermer l'éditeur quand seuls des `.cpp` existants changent ; sinon l'éditeur enregistre ton travail, se ferme, compile (`Resources/Scripts/UEAssist-Rebuild.ps1`), se rouvre et reprend la tâche. Les erreurs du compilateur (MSVC, linker, UHT) repartent au modèle, qui ne peut réécrire que les fichiers de la tâche ou cités par le compilateur.
+- **Code C++** : le modèle peut lire jusqu'à 8 fichiers source, puis écrit des fichiers complets. Les chemins sont vérifiés (dossiers autorisés, `.h/.hpp/.cpp/.inl` uniquement, jamais `Build.cs`, `Target.cs`, `.uproject`, `Intermediate`, `Binaries`). `APPLIQUER` sauvegarde les originaux dans `Saved/UE_ASSIST/backups/<tâche>`.
+- **Compilation** : Live Coding sans fermer l'éditeur quand seuls des `.cpp` existants changent ; sinon l'éditeur enregistre ton travail, se ferme, compile (`Resources/Scripts/UEAssist-Rebuild.ps1`), se rouvre et reprend la tâche. Les erreurs du compilateur repartent au modèle, qui ne peut réécrire que les fichiers de la tâche ou cités par le compilateur.
 - `Restaurer` (Historique) remet les fichiers d'origine et supprime ceux créés par la tâche.
-
-### Modèle local : réglage automatique
-
-Un seul `llama-server` (API locale compatible OpenAI), gardé chargé entre les requêtes. Le plugin essaie le build CUDA puis Vulkan et garde le premier qui voit un GPU (sinon le CPU), choisit une carte dédiée avant un GPU intégré, lit l'en-tête GGUF et la VRAM libre, puis calcule :
-
-```
-budget      = VRAM libre - marge Unreal - buffers de calcul (350 Mo + 0,03 Mo par token de contexte)
-par couche  = taille moyenne d'une couche + cache KV
-couches GPU = clamp(floor(budget / par couche), 0, nb_couches)
-threads     = coeurs physiques - 2
-```
-
-Si le chargement manque de mémoire : contexte ÷ 2, puis cache KV q8_0, puis -25 % de couches, puis CPU. Le modèle est déchargé pendant Play In Editor. Un autre `llama-server.exe` peut être indiqué dans les réglages.
 
 ### Fournisseurs en ligne (optionnels)
 
 1. Dans les règles du projet, cocher *Autoriser les fournisseurs en ligne*.
 2. Clés API : bouton `Clés API...` du panneau (coffre d'identifiants Windows, `UE_ASSIST/<NOM>`) ou variable d'environnement du même nom. Jamais dans le projet.
-3. **Anthropic** : modèle par défaut `claude-opus-5-5`, streaming, prompt système en cache, sorties JSON contraintes, repli serveur en cas de refus (`fallbacks`). URL de base réglable (proxy).
-4. **Compatible OpenAI** : URL de base + identifiant de modèle.
+3. **Anthropic** : modèle par défaut `claude-opus-5-5`, streaming, prompt système en cache, sorties JSON contraintes, images et PDF, repli serveur en cas de refus (`fallbacks`).
+4. **Compatible OpenAI** : URL de base + identifiant de modèle (OpenAI, OpenRouter, Mistral, DeepSeek, Groq...).
 5. Budget de session (requêtes max) et coût calculé à partir des champs `usage`.
-6. **Médias** : fichiers JSON dans `Resources/Providers/` (un fichier de même `id` dans `<Projet>/UE_ASSIST/providers/` le remplace). Chaque job est confirmé (il est facturé), le résultat est importé sous `<racine>/Generated` (textures, media source, static mesh via Interchange) et tracé dans `UE_ASSIST/ai_assets.json`. Vérifie les conditions d'utilisation de chaque service pour les droits sur les contenus générés.
+6. **Médias** : fichiers JSON dans `Resources/Providers/` (un fichier de même `id` dans `<Projet>/UE_ASSIST/providers/` le remplace). Chaque job est confirmé (il est facturé) puis importé. Vérifie les conditions d'utilisation de chaque service pour les droits sur les contenus générés.
 
 ### Outils Unreal et agents externes
 
@@ -123,23 +160,24 @@ Si le chargement manque de mémoire : contexte ÷ 2, puis cache KV q8_0, puis -2
 | `clear_ai_actors` | supprime les acteurs taggés `UE_ASSIST` (toujours confirmé) |
 | `save_current_level` | sauvegarde après la transaction |
 
-Ces outils sont enregistrés dans le Toolset Registry sous le nom `UEAssist`. Toute écriture demandée par un agent externe (Unreal MCP, AI Assistant) est confirmée, quel que soit le jeu de règles.
+Ces outils sont enregistrés dans le Toolset Registry sous le nom `UEAssist`. Toute écriture demandée par un agent externe est confirmée, quel que soit le jeu de règles.
 
 ### Réglages
 
-- **UE Assist** (par utilisateur, `Saved/Config`, jamais versionné) : chemins, modèles, profil, en ligne, médias, revue, Live Coding.
+- **UE Assist** (par utilisateur, `Saved/Config`, jamais versionné) : chemins, modèles, profil, vision, chat, en ligne, médias, image locale, revue, Live Coding.
 - **UE Assist - Règles du projet** (partagé, `Config/DefaultEditor.ini`) : jeu de règles, dossiers autorisés, règles envoyées au modèle.
 
 ### Tests
 
 ```
-Tools\run_tests.ps1 -Project <x.uproject>                         # unitaires + fournisseurs simulés (sans modèle ni réseau)
-Tools\run_tests.ps1 -Project <x.uproject> -Model <modèle.gguf>    # + tests avec un vrai modèle local
-Tools\run_cpp_loop_test.ps1 -Project <x.uproject> -Model ...      # boucle C++ par compilation hors éditeur
-Tools\run_live_coding_test.ps1 -Project <x.uproject> -Model ...   # boucle C++ par Live Coding
+Tools\run_tests.ps1 -Project <x.uproject>                          # unitaires + fournisseurs simulés (sans modèle ni réseau)
+Tools\run_tests.ps1 -Project <x.uproject> -Model <modèle.gguf>     # + vrai modèle local : plan, texte, chat avec mémoire, vision, boucle Python
+Tools\run_tests.ps1 -Project <x.uproject> -ImageModel <sd.gguf>    # + génération d'image locale importée en texture
+Tools\run_cpp_loop_test.ps1 -Project <x.uproject> -Model ...       # boucle C++ par compilation hors éditeur
+Tools\run_live_coding_test.ps1 -Project <x.uproject> -Model ...    # boucle C++ par Live Coding
 ```
 
-Le projet hôte doit être un projet C++ dont le module principal porte le nom du projet. Les tests utilisent leur propre file (`UEA-TEST-*`) et ne touchent pas à l'historique du projet. `Tools/mock_providers.py` simule Anthropic, OpenAI et les services de médias en local.
+Le projet hôte doit être un projet C++ dont le module principal porte le nom du projet. Les tests utilisent leur propre file (`UEA-TEST-*`). `Tools/mock_providers.py` simule Anthropic, OpenAI et les services de médias en local.
 
 ### Preuve de concept sans C++ (`ServicePoc/`)
 
@@ -150,17 +188,17 @@ Piste expérimentale : le « cerveau » dans un service Python externe, Unreal n
 ### Limites connues
 
 - Fournisseurs en ligne, Meshy et Seedance testés uniquement contre le serveur simulé : formats d'API à confirmer avec une vraie clé.
-- Avec un modèle 9B, les scripts et le code simples passent ; les demandes complexes finissent plus souvent en « décision utilisateur requise » (escalade en ligne en un clic).
-- L'estimation de VRAM de l'assistant utilise `nvidia-smi` : sur une carte AMD ou Intel elle annonce le CPU, alors qu'au chargement le build Vulkan voit la carte.
-- Le build Vulkan n'a été essayé que sur une carte NVIDIA.
+- Pas de PDF en local (exporter en texte) ; pas de vidéo ni de 3D en local.
+- Image locale : un processus par image, le modèle image est rechargé à chaque génération.
+- L'estimation de VRAM de l'assistant utilise `nvidia-smi` : sur une carte AMD ou Intel elle annonce le CPU, alors qu'au chargement le build Vulkan voit la carte. Le build Vulkan n'a été essayé que sur une carte NVIDIA.
 - Le coût des lectures de cache est estimé à 10 % du prix d'entrée, quel que soit le modèle.
 
 ### Licences
 
 - Code du plugin : licence [MIT](LICENSE).
-- llama.cpp / ggml : MIT ([ThirdParty/llama.cpp/LICENSE-llama.cpp](ThirdParty/llama.cpp/LICENSE-llama.cpp)), téléchargé depuis la release officielle par `Tools/Get-LlamaCpp.ps1`.
-- Runtime OpenMP de LLVM (`libomp.dll`) : Apache 2.0 avec exceptions LLVM (`LICENSE-LLVM-OpenMP`, installé avec les builds).
-- Runtime CUDA et cuBLAS de NVIDIA (build CUDA uniquement) : redistribuables selon le [contrat de licence du CUDA Toolkit](https://docs.nvidia.com/cuda/eula/), récupérés depuis la release officielle de llama.cpp.
+- llama.cpp / ggml : MIT ([ThirdParty/llama.cpp/LICENSE-llama.cpp](ThirdParty/llama.cpp/LICENSE-llama.cpp)) ; stable-diffusion.cpp : MIT (notices installées avec le build). Téléchargés depuis les releases officielles par les scripts de `Tools/`.
+- Runtime OpenMP de LLVM (`libomp.dll`) : Apache 2.0 avec exceptions LLVM. Runtime CUDA et cuBLAS de NVIDIA (builds CUDA) : redistribuables selon le [contrat de licence du CUDA Toolkit](https://docs.nvidia.com/cuda/eula/).
+- Les modèles (texte, vision, image) ne sont pas fournis : chacun a sa propre licence, à respecter, notamment pour l'usage commercial.
 - Unreal Engine et Unreal sont des marques d'Epic Games. Ce projet n'est ni affilié à Epic Games, ni approuvé par Epic Games. Son utilisation avec Unreal Engine est soumise au contrat de licence d'Unreal Engine.
 
 ---
@@ -169,12 +207,15 @@ Piste expérimentale : le « cerveau » dans un service Python externe, Unreal n
 
 ### What it does
 
-- **Local by default**: GGUF models served by `llama-server` (llama.cpp), tuned automatically for the PC (GPU layers, context, threads). No request leaves the machine unless the project allows it.
-- **Online when you choose it**: Anthropic (Claude), any OpenAI-compatible provider (OpenAI, OpenRouter, Mistral, DeepSeek, Groq...), and image, video or 3D services described in JSON files (examples included: Seedance, Meshy).
+- **Chat with memory**: in `Texte / Code` (text/code), the conversation goes on from one message to the next (the model remembers earlier exchanges). `Nouvelle conversation` starts over; the History tab reopens an old conversation.
+- **Attachments**: images, PDF, text documents and code files, sent as references with the message (and with plans, scripts and code).
+- **Local by default**: GGUF models served by `llama-server` (llama.cpp), tuned automatically for the PC. **Vision** models read attached images (their `mmproj` projector is loaded automatically). No request leaves the machine unless the project allows it.
+- **Images generated locally** with stable-diffusion.cpp (Stable Diffusion 1.x/2.x, SDXL, SD-Turbo, SD3.5, Flux, Qwen-Image, Z-Image...), imported as textures.
+- **Online when you choose it**: Anthropic (Claude), any OpenAI-compatible provider, and image, video or 3D services described in JSON (examples included: Seedance, Meshy).
 - **Nothing is applied without you**: Unreal action plans, Python scripts and C++ code are shown first (a diff for code), then applied with `APPLIQUER`, in one undoable transaction (Ctrl+Z) or with a backup copy.
-- **Bounded automatic fixes**: when a script raises or the code does not compile, the model gets the exact error and fixes it, within a limit set by the project rules.
-- **Persistent task queue**, project memory, measured success scores per provider.
-- **External agents**: the plugin tools are published in the UE 5.8 Toolset Registry, so the Unreal MCP server and Epic's AI Assistant can use them with the same validation.
+- **Bounded automatic fixes**, then optional automatic online escalation when the local model cannot make it.
+- **Persistent task queue** with `PAUSE` / `REPRENDRE` (resume) and `ANNULER` (cancel), project memory, measured success scores.
+- **External agents**: the plugin tools are published in the UE 5.8 Toolset Registry (Unreal MCP server, Epic's AI Assistant), with the same validation.
 
 The editor UI is in French.
 
@@ -182,12 +223,12 @@ The editor UI is in French.
 
 - Windows 10/11 x64, Unreal Engine **5.8** (Blueprint or C++ project).
 - To build from source only: a **C++** project and Visual Studio 2022 with the C++ tools for Unreal.
-- A GGUF model (for example a 7–9B model quantized to Q4/Q5). No model is included.
-- Recommended GPU: NVIDIA (CUDA), or any Vulkan card (AMD, Intel). Without a GPU, the model runs on the CPU.
+- A GGUF model (see [Compatible models](#compatible-models)). No model is included.
+- Recommended GPU: NVIDIA (CUDA), or any Vulkan card (AMD, Intel). Without a GPU, everything runs on the CPU (slowly).
 
 ### Installation
 
-**Ready-to-use build (recommended)**: download `UEAssist-<version>-UE5.8-Win64.zip` from the [Releases](https://github.com/busy-work0/UE-Assist/releases), extract it into `<Project>/Plugins/` (you get `<Project>/Plugins/UEAssist/UEAssist.uplugin`), then go to step 4. Precompiled, llama.cpp included, works with Blueprint projects too.
+**Ready-to-use build (recommended)**: download `UEAssist-<version>-UE5.8-Win64.zip` from the [Releases](https://github.com/busy-work0/UE-Assist/releases), extract it into `<Project>/Plugins/` (you get `<Project>/Plugins/UEAssist/UEAssist.uplugin`), then go to step 4. Precompiled, llama.cpp and stable-diffusion.cpp (Vulkan) included, works with Blueprint projects too.
 
 **From source**:
 
@@ -196,17 +237,16 @@ The editor UI is in French.
    cd <Project>\Plugins
    git clone https://github.com/busy-work0/UE-Assist.git UEAssist
    ```
-2. Download llama.cpp (official [ggml-org/llama.cpp b11146](https://github.com/ggml-org/llama.cpp/releases/tag/b11146) builds, checked against their SHA-256):
+2. Download the engines (official builds, SHA-256 checked; too large for Git):
    ```
    powershell -ExecutionPolicy Bypass -File UEAssist\Tools\Get-LlamaCpp.ps1
+   powershell -ExecutionPolicy Bypass -File UEAssist\Tools\Get-StableDiffusionCpp.ps1
    ```
-   This installs `ThirdParty/llama.cpp/win64-cuda` (NVIDIA, about 700 MB) and `win64-vulkan` (any GPU, about 80 MB).
-   `-Build vulkan` installs Vulkan only. These files are not in the repository (too large for Git).
+   - llama.cpp [b12810](https://github.com/ggml-org/llama.cpp/releases/tag/b12810): `win64-cuda` (NVIDIA, about 800 MB) and `win64-vulkan` (any GPU, about 90 MB). `-Build vulkan` for Vulkan only.
+   - stable-diffusion.cpp (optional, local images): Vulkan by default (about 90 MB); `-Build cuda` for the CUDA build, faster on NVIDIA (about 1 GB).
 3. Open the project: Unreal offers to build the plugin. It also enables `Python Editor Script Plugin` and `Toolset Registry`.
    On a 16 GB RAM machine, limit UBT to 2 parallel compile actions (`%APPDATA%\Unreal Engine\UnrealBuildTool\BuildConfiguration.xml`).
-4. On first launch, the **setup assistant** opens (also from the panel's `Assistant` button):
-   it detects the GPU, RAM and llama.cpp; lets you pick a model (with a "fits in VRAM" estimate); optionally tests it;
-   and applies a rule preset (**Prudent**, **Standard** or **Libre**), the folder the AI may write to, and whether online providers are allowed. Nothing is downloaded.
+4. On first launch, the **setup assistant** opens (also from the `Assistant` button): GPU, RAM, llama.cpp, model choice (with a "fits in VRAM" estimate) and optional test, rule preset (**Prudent**, **Standard** or **Libre**), folder the AI may write to, online providers. Buttons to update llama.cpp and install local image generation.
 5. Open **Tools > UE Assist**. To try Unreal actions safely: the `Niveau bac à sable` (sandbox level) button.
 
 To use the plugin in several projects without copying it, put it in `Engine/Plugins/`.
@@ -216,14 +256,62 @@ To use the plugin in several projects without copying it, put it in `Engine/Plug
 | Item | Purpose |
 |---|---|
 | **Moteur** (engine) | `Local`, `En ligne` (online, blocked until the project allows it), `Auto (scores)` when enabled |
-| **Type** | text/code, Unreal actions, Python script, C++ code, image, video, 3D model |
+| **Type** | text/code (chat), Unreal actions, Python script, C++ code, image, video, 3D model |
 | **Rôle** (local, text) | auto, planner, coder, local team (plan then code, same model) |
-| **Modèle / Profil** | active GGUF model (`Parcourir...` to browse anywhere); `Rapide` / `Équilibré` / `Qualité` profile |
-| `LANCER` / `AJOUTER À LA FILE` | run the task, or queue it when another one is running |
+| **Modèle / Profil** | active GGUF model (`[vision]` when it has a projector; `Parcourir...` to browse anywhere); `Rapide` / `Équilibré` / `Qualité` profile |
+| `Joindre...` / `Retirer` | attachments of the next message |
+| `Nouvelle conversation` | the model forgets earlier exchanges (they stay in the History) |
+| `LANCER` / `AJOUTER À LA FILE` | send the message, or queue it when a task is running |
 | `PLAN SEUL` | plan, invariants and tests only |
 | `APPLIQUER` / `REJETER` | apply or reject the shown proposal |
 | `ANNULER` | stop the running task (the queue goes on) |
-| **Historique** tab | every task: view, remove, retry, escalate online, restore code files; scores; AI asset report |
+| `PAUSE` / `REPRENDRE` | the running task finishes, the next ones wait |
+| **Historique** tab | every task: view (also reopens the conversation), remove, retry, escalate online, restore code files; scores; AI asset report |
+
+### Chat and attachments
+
+- Each text/code message gets the conversation history. When it grows too long for the model context, the oldest exchanges go first (setting *Chat > history size*).
+- **Documents and code** (`.txt .md .json .ini .csv .log .xml .yaml .cpp .h .cs .py .usf...`): the text is added to the message (60,000 characters max per file).
+- **Images** (`.png .jpg .webp .gif`, 8 MB max): read by a local vision model (see below) or online (Claude, OpenAI vision models).
+- **PDF** (20 MB max): read online by Anthropic and the official OpenAI API. Locally, export them to `.txt` or `.md` first.
+- The panel warns when an image is joined for a local model that cannot read it.
+
+### Compatible models
+
+**Text and code (local)**: any family llama.cpp reads as GGUF, *instruct* versions: Llama, Qwen, Mistral, Gemma, Phi, DeepSeek, GLM, Granite, OLMo... MoE and "thinking" models included.
+- A model too recent for the plugin's llama.cpp ("unknown model architecture") is reported clearly: `Assistant > Mettre à jour llama.cpp`, `Tools\Get-LlamaCpp.ps1 -Tag latest`, or another `llama-server.exe` in the settings.
+- *Base* (non-instruct) models do not follow instructions: avoid them.
+
+**Vision (local)**: a vision model with its `mmproj*.gguf` file **in the same folder** (Gemma 3, Qwen2.5-VL / Qwen3-VL, Mistral Small 3.x, MiniCPM-V, LLaVA...). The projector is found and loaded automatically (setting *Local > Vision* to pick another one). When it does not match the model, the model is restarted without vision.
+
+**Images (local)**: a model in *Settings > Média > Image locale*:
+- single file (`.safetensors`, `.gguf`, `.ckpt`): Stable Diffusion 1.x/2.x, SDXL, SD-Turbo, SDXL-Turbo;
+- several files (*Avancé* section: diffusion model, VAE, CLIP-L / T5-XXL / LLM encoders): SD3.5, Flux, Chroma, Qwen-Image, Z-Image...
+- Size, steps and CFG are set in the same place (SD-Turbo: 512x512, 4 steps, CFG 1). Each image is imported as a `T_AI_*` texture under `<root>/Generated/Images` and recorded in `UE_ASSIST/ai_assets.json`.
+
+**Small models**: a model under 7B loads and answers, but fails plans, scripts and code more often. The panel says so; options: a 7B+ model, the online engine, or *Settings > Équipe > Escalade automatique en ligne* (the same request goes online when the local model fails, if the project allows it and a key is set).
+
+### Memory: GPU, RAM and disk
+
+Nothing is ever blocked for lack of memory: the plugin splits the model so that it runs, even slowly.
+
+- As many layers as possible on the GPU (keeping a margin for Unreal), the rest in RAM. The GGUF file is memory-mapped: what fits neither in VRAM nor in RAM is read from the disk on demand.
+- Before loading, the plugin estimates the split (GB on the GPU / in RAM / read from the disk) and the **speed** (tokens/s, time for a 300-token answer). The setup assistant shows it for each model; the panel repeats it.
+- When the model will be slow (disk reads, or under 2 tokens/s estimated), a dialog shows the estimate and asks whether to **continue anyway** (once per model and session; setting *Local > Prévenir avant de charger un modèle lent*). Yes: the model loads and runs slowly. No: nothing is loaded; pick another model or the online engine.
+- Once loaded, the measured speed replaces the estimate.
+
+```
+budget     = free VRAM - Unreal margin - compute buffers (350 MB + 0.03 MB per context token) - vision projector
+per layer  = average layer size + KV cache
+GPU layers = clamp(floor(budget / per layer), 0, layer_count)
+threads    = physical cores - 2
+```
+
+- The plugin tries the CUDA build, then Vulkan, and keeps the first one that sees a GPU (a discrete card before an integrated GPU), otherwise the CPU.
+- When loading runs out of memory: context ÷ 2, then q8_0 KV cache, then -25 % layers, then CPU.
+- `Rapide` profile (4096 context, q8_0 KV cache, flash attention) for small PCs; MoE: `--n-cpu-moe` advised.
+- The model is unloaded during Play In Editor and before a local image generation (setting), then reloaded on the next request.
+- Local images: stable-diffusion.cpp places weights on the GPU, then RAM, then disk depending on free memory. If memory still runs out, the plugin retries by itself, slower each time: weights in RAM, then text encoders and VAE on the CPU, then everything on the CPU; the level that worked is reused next time. The previous generation time is shown as an estimate.
 
 ### Rule presets
 
@@ -242,32 +330,19 @@ Hard rules (plan, path and routing validation) are enforced by code, whatever th
 
 ### Python scripts and C++ code
 
-- **Python script**: the model answers `{summary, script}` (constrained JSON output) with a UE 5.8 API memo that the tests check against the real engine. The script is shown with warnings (subprocess, asset deletion, network...), then `APPLIQUER` runs it in one transaction. An exception goes back to the model, up to the run limit.
-- **C++ code**: the model may read up to 8 source files, then writes complete files. Paths are checked (allowed folders, `.h/.hpp/.cpp/.inl` only, never `Build.cs`, `Target.cs`, `.uproject`, `Intermediate`, `Binaries`). The panel shows the diff; `APPLIQUER` backs up the originals in `Saved/UE_ASSIST/backups/<task>`.
-- **Build**: Live Coding without closing the editor when only existing `.cpp` files change; otherwise the editor saves your work, closes, builds (`Resources/Scripts/UEAssist-Rebuild.ps1`), reopens and resumes the task. Compiler errors (MSVC, linker, UHT) go back to the model, which may only rewrite the task's files or the files the compiler names.
+- **Python script**: the model answers `{summary, script}` (constrained JSON output) with a UE 5.8 API memo that the tests check against the real engine. The script is shown with warnings, then `APPLIQUER` runs it in one transaction. An exception goes back to the model, up to the run limit.
+- **C++ code**: the model may read up to 8 source files, then writes complete files. Paths are checked (allowed folders, `.h/.hpp/.cpp/.inl` only, never `Build.cs`, `Target.cs`, `.uproject`, `Intermediate`, `Binaries`). `APPLIQUER` backs up the originals in `Saved/UE_ASSIST/backups/<task>`.
+- **Build**: Live Coding without closing the editor when only existing `.cpp` files change; otherwise the editor saves your work, closes, builds, reopens and resumes the task. Compiler errors go back to the model, which may only rewrite the task's files or the files the compiler names.
 - `Restaurer` (History) puts the original files back and deletes the files the task created.
-
-### Local model: automatic tuning
-
-One `llama-server` (local OpenAI-compatible API), kept loaded between requests. The plugin tries the CUDA build, then Vulkan, and keeps the first one that sees a GPU (otherwise the CPU); it picks a discrete card before an integrated GPU, reads the GGUF header and the free VRAM, then computes:
-
-```
-budget     = free VRAM - Unreal margin - compute buffers (350 MB + 0.03 MB per context token)
-per layer  = average layer size + KV cache
-GPU layers = clamp(floor(budget / per layer), 0, layer_count)
-threads    = physical cores - 2
-```
-
-When loading runs out of memory: context ÷ 2, then q8_0 KV cache, then -25 % layers, then CPU. The model is unloaded during Play In Editor. Another `llama-server.exe` can be set in the settings.
 
 ### Online providers (optional)
 
 1. In the project rules, tick *Autoriser les fournisseurs en ligne* (allow online providers).
 2. API keys: the panel's `Clés API...` button (Windows Credential Manager, `UE_ASSIST/<NAME>`) or an environment variable with the same name. Never in the project.
-3. **Anthropic**: default model `claude-opus-5-5`, streaming, cached system prompt, constrained JSON output, server-side fallback on refusals (`fallbacks`). Configurable base URL (proxy).
-4. **OpenAI-compatible**: base URL + model id.
+3. **Anthropic**: default model `claude-opus-5-5`, streaming, cached system prompt, constrained JSON output, images and PDF, server-side fallback on refusals (`fallbacks`).
+4. **OpenAI-compatible**: base URL + model id (OpenAI, OpenRouter, Mistral, DeepSeek, Groq...).
 5. Session budget (max requests) and cost computed from the `usage` fields.
-6. **Media**: JSON files in `Resources/Providers/` (a file with the same `id` in `<Project>/UE_ASSIST/providers/` overrides it). Each job is confirmed (it is billed); the result is imported under `<root>/Generated` (textures, media source, static mesh through Interchange) and recorded in `UE_ASSIST/ai_assets.json`. Check each service's terms for the rights on generated content.
+6. **Media**: JSON files in `Resources/Providers/` (a file with the same `id` in `<Project>/UE_ASSIST/providers/` overrides it). Each job is confirmed (it is billed), then imported. Check each service's terms for the rights on generated content.
 
 ### Unreal tools and external agents
 
@@ -280,23 +355,24 @@ When loading runs out of memory: context ÷ 2, then q8_0 KV cache, then -25 % la
 | `clear_ai_actors` | deletes actors tagged `UE_ASSIST` (always confirmed) |
 | `save_current_level` | saves after the transaction |
 
-These tools are registered in the Toolset Registry as `UEAssist`. Every write requested by an external agent (Unreal MCP, AI Assistant) is confirmed, whatever the rule preset.
+These tools are registered in the Toolset Registry as `UEAssist`. Every write requested by an external agent is confirmed, whatever the rule preset.
 
 ### Settings
 
-- **UE Assist** (per user, `Saved/Config`, never versioned): paths, models, profile, online, media, review, Live Coding.
+- **UE Assist** (per user, `Saved/Config`, never versioned): paths, models, profile, vision, chat, online, media, local images, review, Live Coding.
 - **UE Assist - Règles du projet** (shared, `Config/DefaultEditor.ini`): rule preset, allowed folders, rules sent to the model.
 
 ### Tests
 
 ```
-Tools\run_tests.ps1 -Project <x.uproject>                         # unit tests + mock providers (no model, no network)
-Tools\run_tests.ps1 -Project <x.uproject> -Model <model.gguf>     # + tests with a real local model
-Tools\run_cpp_loop_test.ps1 -Project <x.uproject> -Model ...      # C++ loop through an out-of-editor build
-Tools\run_live_coding_test.ps1 -Project <x.uproject> -Model ...   # C++ loop through Live Coding
+Tools\run_tests.ps1 -Project <x.uproject>                          # unit tests + mock providers (no model, no network)
+Tools\run_tests.ps1 -Project <x.uproject> -Model <model.gguf>      # + real local model: plan, text, chat memory, vision, Python loop
+Tools\run_tests.ps1 -Project <x.uproject> -ImageModel <sd.gguf>    # + local image generation imported as a texture
+Tools\run_cpp_loop_test.ps1 -Project <x.uproject> -Model ...       # C++ loop through an out-of-editor build
+Tools\run_live_coding_test.ps1 -Project <x.uproject> -Model ...    # C++ loop through Live Coding
 ```
 
-The host project must be a C++ project whose primary module is named after the project. Tests use their own queue (`UEA-TEST-*`) and do not touch the project history. `Tools/mock_providers.py` simulates Anthropic, OpenAI and the media services locally.
+The host project must be a C++ project whose primary module is named after the project. Tests use their own queue (`UEA-TEST-*`). `Tools/mock_providers.py` simulates Anthropic, OpenAI and the media services locally.
 
 ### Proof of concept without C++ (`ServicePoc/`)
 
@@ -307,15 +383,15 @@ Experimental: the "brain" lives in an external Python service; Unreal only runs 
 ### Known limitations
 
 - Online providers, Meshy and Seedance are tested against the mock server only: API formats still to be confirmed with a real key.
-- With a 9B model, simple scripts and code pass; complex requests more often end in "user decision required" (one-click online escalation).
-- The setup assistant's VRAM estimate uses `nvidia-smi`: on an AMD or Intel card it reports CPU, while at load time the Vulkan build does see the card.
-- The Vulkan build has only been tried on an NVIDIA card.
+- No PDF locally (export to text); no local video or 3D.
+- Local images: one process per image, the image model is reloaded for each generation.
+- The setup assistant's VRAM estimate uses `nvidia-smi`: on an AMD or Intel card it reports CPU, while at load time the Vulkan build does see the card. The Vulkan build has only been tried on an NVIDIA card.
 - Cache read cost is estimated at 10 % of the input price, whatever the model.
 
 ### Licenses
 
 - Plugin code: [MIT](LICENSE).
-- llama.cpp / ggml: MIT ([ThirdParty/llama.cpp/LICENSE-llama.cpp](ThirdParty/llama.cpp/LICENSE-llama.cpp)), downloaded from the official release by `Tools/Get-LlamaCpp.ps1`.
-- LLVM OpenMP runtime (`libomp.dll`): Apache 2.0 with LLVM exceptions (`LICENSE-LLVM-OpenMP`, installed with the builds).
-- NVIDIA CUDA runtime and cuBLAS (CUDA build only): redistributable under the [CUDA Toolkit license agreement](https://docs.nvidia.com/cuda/eula/), fetched from the official llama.cpp release.
+- llama.cpp / ggml: MIT ([ThirdParty/llama.cpp/LICENSE-llama.cpp](ThirdParty/llama.cpp/LICENSE-llama.cpp)); stable-diffusion.cpp: MIT (notices installed with the build). Downloaded from the official releases by the scripts in `Tools/`.
+- LLVM OpenMP runtime (`libomp.dll`): Apache 2.0 with LLVM exceptions. NVIDIA CUDA runtime and cuBLAS (CUDA builds): redistributable under the [CUDA Toolkit license agreement](https://docs.nvidia.com/cuda/eula/).
+- Models (text, vision, image) are not included: each has its own license, to be respected, especially for commercial use.
 - Unreal Engine and Unreal are trademarks of Epic Games. This project is not affiliated with or endorsed by Epic Games. Using it with Unreal Engine is subject to the Unreal Engine EULA.

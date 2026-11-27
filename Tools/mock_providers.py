@@ -168,7 +168,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"type": "error", "error": {"type": "authentication_error", "message": "bad key"}}, 401)
             if not body.get("stream") or not body.get("model") or not body.get("messages"):
                 return self.send_json({"type": "error", "error": {"type": "invalid_request_error", "message": "stream, model and messages required"}}, 400)
-            text = json.dumps(PLAN) if "output_config" in body else "Bonjour depuis le mock Anthropic."
+            text = json.dumps(PLAN) if "output_config" in body else describe_chat(body["messages"], "Bonjour depuis le mock Anthropic.")
             self.start_sse()
             self.sse("message_start", {"type": "message_start", "message": {"id": "msg_mock", "type": "message", "role": "assistant", "model": body["model"],
                                                                             "content": [], "stop_reason": None, "usage": {"input_tokens": 42, "output_tokens": 1}}})
@@ -183,7 +183,7 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/v1/chat/completions":
             if not self.bearer_ok():
                 return self.send_json({"error": {"message": "bad key"}}, 401)
-            text = json.dumps(PLAN) if "response_format" in body else "Bonjour depuis le mock OpenAI."
+            text = json.dumps(PLAN) if "response_format" in body else describe_chat(body.get("messages", []), "Bonjour depuis le mock OpenAI.")
             self.start_sse()
             self.sse(None, {"id": "chat_mock", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}}]})
             for piece in self.pieces(text):
@@ -217,6 +217,20 @@ class Handler(BaseHTTPRequestHandler):
                 JOBS[job_id] = {"polls": 0}
             return self.send_json({"id": job_id})
         return self.send_json({"error": "not found"}, 404)
+
+
+def describe_chat(messages, base):
+    """Mock answer that tells what was received: earlier turns of a conversation and attached images."""
+    turns = [m for m in messages if m.get("role") in ("user", "assistant")]
+    last = turns[-1] if turns else {}
+    content = last.get("content")
+    has_image = isinstance(content, list) and any(part.get("type") in ("image", "image_url") for part in content)
+    text = base
+    if len(turns) > 1:
+        text += " Suite (%d messages)" % len(turns)
+    if has_image:
+        text += " image reçue"
+    return text
 
 
 class Server(ThreadingHTTPServer):

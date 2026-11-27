@@ -35,6 +35,7 @@ namespace UEAssist::Tuning
         Caps.bNoWebUi = HasOption(HelpText, TEXT("--no-webui"));
         Caps.bKvCacheType = HasOption(HelpText, TEXT("--cache-type-k"));
         Caps.bFitTarget = HasOption(HelpText, TEXT("--fit-target"));
+        Caps.bMmproj = HasOption(HelpText, TEXT("--mmproj"));
         Caps.bReasoningBudget = HasOption(HelpText, TEXT("--reasoning-budget"));
 
         const int32 FlashPos = HelpText.Find(TEXT("--flash-attn"));
@@ -176,7 +177,7 @@ namespace UEAssist::Tuning
 
         if (In.bHasGpu && Model.BlockCount > 0)
         {
-            const double Budget = static_cast<double>(In.Gpu.FreeMiB) - MarginMiB - ComputeMiB;
+            const double Budget = static_cast<double>(In.Gpu.FreeMiB) - MarginMiB - ComputeMiB - static_cast<double>(FMath::Max<int64>(0, In.ExtraGpuMiB));
             const double PerLayer = FMath::Max(1.0, LayerMiB + KvLayerMiB);
             T.EstimatedGpuLayers = FMath::Clamp(FMath::FloorToInt32(Budget / PerLayer), 0, Model.BlockCount);
             T.Reasons.Add(FString::Printf(TEXT("VRAM libre %lld Mio - marge Unreal %.0f - calcul %.0f = budget %.0f Mio ; couche %.0f Mio + cache KV %.1f Mio -> %d/%d couches."),
@@ -201,7 +202,8 @@ namespace UEAssist::Tuning
         else if (In.Caps.bFitTarget && In.FallbackLevel < 3)
         {
             T.bUseFit = true;
-            T.FitTargetMiB = FMath::RoundToInt32(MarginMiB) + static_cast<int32>(FMath::Max<int64>(0, In.OtherProcessesMiB));
+            // The vision projector is loaded outside the layers --fit places: its size joins the margin.
+            T.FitTargetMiB = FMath::RoundToInt32(MarginMiB) + static_cast<int32>(FMath::Max<int64>(0, In.OtherProcessesMiB)) + static_cast<int32>(FMath::Max<int64>(0, In.ExtraGpuMiB));
             T.Reasons.Add(In.OtherProcessesMiB > 0
                 ? FString::Printf(TEXT("Couches GPU ajustées par llama.cpp (--fit) : marge %d Mio = %.0f pour Unreal + %lld déjà utilisés par les autres applications."), T.FitTargetMiB, MarginMiB, In.OtherProcessesMiB)
                 : FString::Printf(TEXT("Couches GPU ajustées par llama.cpp (--fit) en gardant %d Mio libres pour Unreal."), T.FitTargetMiB));
@@ -231,12 +233,60 @@ namespace UEAssist::Tuning
         {
             T.Advice += (T.Advice.IsEmpty() ? TEXT("") : TEXT(" ")) + FString(TEXT("Modèle MoE : les experts peuvent rester en RAM avec l'option --n-cpu-moe de llama-server."));
         }
+        if (In.ExtraGpuMiB > 0)
+        {
+            T.Reasons.Add(FString::Printf(TEXT("Projecteur vision chargé : %lld Mio réservés."), In.ExtraGpuMiB));
+        }
+
+        // Where the weights go: GPU layers first, the rest in RAM, and what RAM cannot hold is read from the disk
+        // (llama.cpp memory-maps the GGUF file).
+        if (Model.FileSize > 0)
+        {
+            const double ModelMiB = static_cast<double>(Model.FileSize) / MiB;
+            double GpuShare = 0.0;
+            if (In.bHasGpu && Model.BlockCount > 0 && T.GpuLayers != 0)
+            {
+                const int32 Layers = T.GpuLayers > 0 ? FMath::Min(T.GpuLayers, Model.BlockCount) : FMath::Max(0, T.EstimatedGpuLayers);
+                GpuShare = FMath::Min(ModelMiB, LayerMiB * Layers);
+            }
+            const double RestMiB = FMath::Max(0.0, ModelMiB - GpuShare);
+            const double RamRoom = In.FreeRamMiB > 0 ? static_cast<double>(In.FreeRamMiB) * 0.9 : RestMiB;
+            T.GpuMiB = GpuShare;
+            T.RamMiB = FMath::Min(RestMiB, RamRoom);
+            T.DiskMiB = FMath::Max(0.0, RestMiB - RamRoom);
+            T.Reasons.Add(FString::Printf(TEXT("Répartition estimée : %.1f Go sur le GPU, %.1f Go en RAM, %.1f Go lus depuis le disque%s."),
+                T.GpuMiB / 1024.0, T.RamMiB / 1024.0, T.DiskMiB / 1024.0,
+                In.FreeRamMiB > 0 ? *FString::Printf(TEXT(" (%.1f Go de RAM libre)"), In.FreeRamMiB / 1024.0) : TEXT("")));
+
+            T.EstimatedTokensPerSecond = EstimateTokensPerSecond(Model, T.GpuMiB, T.RamMiB, T.DiskMiB);
+            if (T.EstimatedTokensPerSecond > 0.0)
+            {
+                T.SpeedSummary = FString::Printf(TEXT("vitesse estimée ~%.1f tokens/s : une réponse de 300 tokens prend environ %s (plus la lecture de la demande)"),
+                    T.EstimatedTokensPerSecond, *FormatDuration(300.0 / T.EstimatedTokensPerSecond));
+                T.Reasons.Add(FString::Printf(TEXT("Vitesse estimée ~%.1f tokens/s."), T.EstimatedTokensPerSecond));
+            }
+            T.bSlow = T.DiskMiB > 256.0 || (T.EstimatedTokensPerSecond > 0.0 && T.EstimatedTokensPerSecond < 2.0);
+            if (T.DiskMiB > 256.0)
+            {
+                T.Advice += (T.Advice.IsEmpty() ? TEXT("") : TEXT(" ")) + FString::Printf(
+                    TEXT("Environ %.1f Go du modèle ne tiennent ni en VRAM ni en RAM libres : llama.cpp les relit depuis le disque (fichier mappé). Ça fonctionne, mais beaucoup plus lentement : ferme des applications ou prends une quantification plus légère."),
+                    T.DiskMiB / 1024.0);
+            }
+            if (T.bSlow && !T.SpeedSummary.IsEmpty())
+            {
+                T.Advice += FString(T.Advice.IsEmpty() ? TEXT("") : TEXT(" ")) + TEXT("Modèle lent sur ce PC : ") + T.SpeedSummary + TEXT(".");
+            }
+        }
         return T;
     }
 
-    FString BuildServerArguments(const FUEAssistTuning& T, const FUEAssistServerCaps& Caps, const FString& ModelPath, int32 Port, const FString& LogFile, bool bDisableThinking)
+    FString BuildServerArguments(const FUEAssistTuning& T, const FUEAssistServerCaps& Caps, const FString& ModelPath, int32 Port, const FString& LogFile, bool bDisableThinking, const FString& ProjectorPath)
     {
         FString Args = FString::Printf(TEXT("-m \"%s\" --host 127.0.0.1 --port %d -c %d -t %d"), *ModelPath, Port, T.ContextSize, T.Threads);
+        if (!ProjectorPath.IsEmpty())
+        {
+            Args += FString::Printf(TEXT(" --mmproj \"%s\""), *ProjectorPath);
+        }
         if (T.GpuLayers >= 0)
         {
             const bool bAll = T.TotalLayers > 0 && T.GpuLayers >= T.TotalLayers;
@@ -297,6 +347,82 @@ namespace UEAssist::Tuning
             }
         }
         return false;
+    }
+
+    FString DescribeLoadFailure(const FString& LogText)
+    {
+        const FRegexPattern ArchPattern(TEXT("unknown model architecture: '([^']+)'"));
+        FRegexMatcher ArchMatcher(ArchPattern, LogText);
+        if (ArchMatcher.FindNext())
+        {
+            return FString::Printf(TEXT("Ce modèle utilise l'architecture « %s », que cette version de llama.cpp ne connaît pas encore : mets llama.cpp à jour (bouton Assistant > Mettre à jour llama.cpp, ou Tools/Get-LlamaCpp.ps1 -Tag latest), ou choisis un autre modèle."),
+                *ArchMatcher.GetCaptureGroup(1));
+        }
+        if (LogText.Contains(TEXT("failed to load multimodal model"), ESearchCase::IgnoreCase) || LogText.Contains(TEXT("clip_model_load"), ESearchCase::IgnoreCase)
+            || LogText.Contains(TEXT("failed to load mmproj"), ESearchCase::IgnoreCase))
+        {
+            return TEXT("Le projecteur vision (mmproj) ne correspond pas à ce modèle ou est trop récent pour ce llama.cpp : le modèle est relancé sans la vision.");
+        }
+        for (const TCHAR* Needle : { TEXT("not within the file bounds"), TEXT("not within file bounds"), TEXT("failed to read tensor"), TEXT("invalid magic"), TEXT("failed to read magic"), TEXT("tensor data is not") })
+        {
+            if (LogText.Contains(Needle, ESearchCase::IgnoreCase))
+            {
+                return TEXT("Le fichier GGUF semble incomplet ou abîmé (téléchargement interrompu ?) : télécharge-le de nouveau.");
+            }
+        }
+        if (LogText.Contains(TEXT("unsupported gguf version"), ESearchCase::IgnoreCase) || LogText.Contains(TEXT("unknown type"), ESearchCase::IgnoreCase))
+        {
+            return TEXT("Format GGUF plus récent que cette version de llama.cpp : mets llama.cpp à jour (Assistant > Mettre à jour llama.cpp).");
+        }
+        return FString();
+    }
+
+    double ParseBillions(const FString& Text)
+    {
+        // "8x7B" (mixture of experts), then "9B", "0.6B", "1.5b" bounded by a non-alphanumeric character.
+        const FRegexPattern Experts(TEXT("(?:^|[^A-Za-z0-9.])(\\d+)x(\\d+(?:\\.\\d+)?)[Bb](?![A-Za-z0-9])"));
+        FRegexMatcher ExpertMatcher(Experts, Text);
+        if (ExpertMatcher.FindNext())
+        {
+            return FCString::Atod(*ExpertMatcher.GetCaptureGroup(1)) * FCString::Atod(*ExpertMatcher.GetCaptureGroup(2));
+        }
+        const FRegexPattern Plain(TEXT("(?:^|[^A-Za-z0-9.])(\\d+(?:\\.\\d+)?)[Bb](?![A-Za-z0-9])"));
+        FRegexMatcher PlainMatcher(Plain, Text);
+        double Best = 0.0;
+        while (PlainMatcher.FindNext())
+        {
+            // "Qwen3-30B-A3B": the total size is the largest number.
+            Best = FMath::Max(Best, FCString::Atod(*PlainMatcher.GetCaptureGroup(1)));
+        }
+        return Best;
+    }
+
+    double EstimateTokensPerSecond(const FUEAssistGgufInfo& Model, double GpuMiB, double RamMiB, double DiskMiB)
+    {
+        constexpr double GpuMiBPerSecond = 150.0 * 1024.0;
+        constexpr double RamMiBPerSecond = 16.0 * 1024.0;
+        constexpr double DiskMiBPerSecond = 1.0 * 1024.0;
+        double Seconds = GpuMiB / GpuMiBPerSecond + RamMiB / RamMiBPerSecond + DiskMiB / DiskMiBPerSecond;
+        if (Model.ExpertCount > 0 && Model.ExpertUsedCount > 0)
+        {
+            // Attention and shared weights are read for every token as well: never below 10 % more than the experts' share.
+            Seconds *= FMath::Clamp(static_cast<double>(Model.ExpertUsedCount) / Model.ExpertCount + 0.1, 0.0, 1.0);
+        }
+        return Seconds > 0.0 ? FMath::Min(150.0, 1.0 / Seconds) : 0.0;
+    }
+
+    FString FormatDuration(double Seconds)
+    {
+        const int64 Total = FMath::Max<int64>(1, FMath::RoundToInt64(Seconds));
+        if (Total < 60)
+        {
+            return FString::Printf(TEXT("%lld s"), Total);
+        }
+        if (Total < 3600)
+        {
+            return FString::Printf(TEXT("%lld min %02lld s"), Total / 60, Total % 60);
+        }
+        return FString::Printf(TEXT("%lld h %02lld min"), Total / 3600, (Total % 3600) / 60);
     }
 
     float RequestTimeout(int32 MaxTokens, double TokensPerSecond, float MaxSeconds)

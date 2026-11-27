@@ -53,6 +53,8 @@ private:
     void ScanModels();
     FModelRowPtr MakeModelRow(const FString& File) const;
     FReply OnPickModel();
+    // Runs a download script of Tools/ in a visible PowerShell window, after confirmation.
+    void RunToolScript(const FString& Script, const FString& Arguments, bool bStopLocalModel);
     FReply OnTestModel();
     FReply OnFinish();
     FReply OnLater();

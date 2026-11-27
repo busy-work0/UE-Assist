@@ -23,6 +23,9 @@ struct FUEAssistServerStatus
     FString Build;
     FUEAssistGgufInfo Model;
     FUEAssistTuning Tuning;
+    // Vision projector loaded with the model (mmproj): the model can read images.
+    bool bVision = false;
+    FString ProjectorPath;
     bool bHasGpu = false;
     // Free VRAM comes from nvidia-smi (whole GPU) rather than from llama.cpp's per-process view.
     bool bGlobalVram = false;
@@ -93,5 +96,9 @@ private:
     FString ExePath;
     // Bundled builds skipped after a crash at load (e.g. CUDA build on a GPU its driver does not support): Vulkan is tried next.
     int32 SkippedBuilds = 0;
+    // The projector made the load fail (wrong model, too recent): the model runs without vision until the next change.
+    bool bSkipProjector = false;
+    // Slow models the user agreed to load during this session (path).
+    TSet<FString> AcceptedSlowModels;
     bool bShuttingDown = false;
 };

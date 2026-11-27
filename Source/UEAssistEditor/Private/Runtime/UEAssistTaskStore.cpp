@@ -32,6 +32,23 @@ TSharedRef<FJsonObject> FUEAssistTaskRecord::ToJson() const
     Json->SetNumberField(TEXT("work_type"), static_cast<int32>(WorkType));
     Json->SetNumberField(TEXT("route"), static_cast<int32>(Route));
     Json->SetBoolField(TEXT("plan_only"), bPlanOnly);
+    if (!ConversationId.IsEmpty())
+    {
+        Json->SetStringField(TEXT("conversation"), ConversationId);
+    }
+    if (Attachments.Num() > 0)
+    {
+        TArray<TSharedPtr<FJsonValue>> Joined;
+        for (const FString& Path : Attachments)
+        {
+            Joined.Add(MakeShared<FJsonValueString>(Path));
+        }
+        Json->SetArrayField(TEXT("attachments"), Joined);
+    }
+    if (!Answer.IsEmpty())
+    {
+        Json->SetStringField(TEXT("answer"), Answer);
+    }
     Json->SetStringField(TEXT("status"), FUEAssistTaskStore::StatusKey(Status));
     Json->SetStringField(TEXT("provider"), ProviderId);
     Json->SetNumberField(TEXT("attempts"), Attempts);
@@ -72,6 +89,16 @@ bool FUEAssistTaskRecord::FromJson(const TSharedPtr<FJsonObject>& Json, FUEAssis
     Json->TryGetNumberField(TEXT("route"), Number);
     Out.Route = EnumFromIndex(Number, EUEAssistRoute::LocalTeam);
     Json->TryGetBoolField(TEXT("plan_only"), Out.bPlanOnly);
+    Json->TryGetStringField(TEXT("conversation"), Out.ConversationId);
+    const TArray<TSharedPtr<FJsonValue>>* Joined = nullptr;
+    if (Json->TryGetArrayField(TEXT("attachments"), Joined) && Joined)
+    {
+        for (const TSharedPtr<FJsonValue>& Path : *Joined)
+        {
+            Out.Attachments.Add(Path->AsString());
+        }
+    }
+    Json->TryGetStringField(TEXT("answer"), Out.Answer);
 
     FString StatusText;
     Json->TryGetStringField(TEXT("status"), StatusText);

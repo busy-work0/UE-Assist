@@ -958,9 +958,15 @@ bool FUEAssistMockProvidersTest::RunTest(const FString& Parameters)
         EUEAssistOnlineLLM LLM;
         EUEAssistTaskStatus Expected;
         const TCHAR* ExpectedText;
+        // Chat: steps with the same conversation send the earlier exchanges back.
+        const TCHAR* Conversation = TEXT("");
+        bool bAttachImage = false;
     };
     static const FStep Steps[] = {
         { TEXT("Anthropic texte"), EUEAssistEngine::Online, EUEAssistWorkType::TextCode, EUEAssistOnlineLLM::Anthropic, EUEAssistTaskStatus::Done, TEXT("mock Anthropic") },
+        { TEXT("Anthropic conversation 1"), EUEAssistEngine::Online, EUEAssistWorkType::TextCode, EUEAssistOnlineLLM::Anthropic, EUEAssistTaskStatus::Done, TEXT("mock Anthropic"), TEXT("chat-mock") },
+        { TEXT("Anthropic conversation 2 + image"), EUEAssistEngine::Online, EUEAssistWorkType::TextCode, EUEAssistOnlineLLM::Anthropic, EUEAssistTaskStatus::Done, TEXT("Suite (3 messages) image reçue"), TEXT("chat-mock"), true },
+        { TEXT("OpenAI image jointe"), EUEAssistEngine::Online, EUEAssistWorkType::TextCode, EUEAssistOnlineLLM::OpenAICompatible, EUEAssistTaskStatus::Done, TEXT("mock OpenAI. image reçue"), TEXT(""), true },
         { TEXT("Anthropic plan structuré"), EUEAssistEngine::Online, EUEAssistWorkType::UnrealActions, EUEAssistOnlineLLM::Anthropic, EUEAssistTaskStatus::AwaitingApproval, TEXT("create_floor") },
         { TEXT("OpenAI texte"), EUEAssistEngine::Online, EUEAssistWorkType::TextCode, EUEAssistOnlineLLM::OpenAICompatible, EUEAssistTaskStatus::Done, TEXT("mock OpenAI") },
         { TEXT("OpenAI plan structuré"), EUEAssistEngine::Online, EUEAssistWorkType::UnrealActions, EUEAssistOnlineLLM::OpenAICompatible, EUEAssistTaskStatus::AwaitingApproval, TEXT("setup_lighting") },
@@ -1001,6 +1007,17 @@ bool FUEAssistMockProvidersTest::RunTest(const FString& Parameters)
             Spec.Prompt = FString::Printf(TEXT("Test mock : %s"), Step.Name);
             Spec.Engine = Step.Engine;
             Spec.WorkType = Step.WorkType;
+            Spec.ConversationId = Step.Conversation;
+            if (Step.bAttachImage)
+            {
+                // 1x1 PNG: the mock only checks that an image part reaches the provider.
+                static const uint8 Png[] = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01,
+                    0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63,
+                    0xF8, 0xCF, 0xC0, 0xF0, 0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82 };
+                const FString ImagePath = TestDir(TEXT("reference.png"));
+                FFileHelper::SaveArrayToFile(TArrayView<const uint8>(Png, UE_ARRAY_COUNT(Png)), *ImagePath);
+                Spec.Attachments.Add(ImagePath);
+            }
             State->CurrentTask = State->Orchestrator->Submit(Spec);
             State->StepStart = FPlatformTime::Seconds();
             return false;

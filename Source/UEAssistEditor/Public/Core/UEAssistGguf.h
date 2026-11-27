@@ -9,6 +9,8 @@ struct UEASSISTEDITOR_API FUEAssistGgufInfo
     FString Error;
     FString Architecture;
     FString Name;
+    // general.size_label, e.g. "9B" or "8x7B" (empty in older files).
+    FString SizeLabel;
     int32 BlockCount = 0;
     int32 ContextLength = 0;
     int32 EmbeddingLength = 0;
@@ -17,6 +19,8 @@ struct UEASSISTEDITOR_API FUEAssistGgufInfo
     int32 KeyLength = 0;
     int32 ValueLength = 0;
     int32 ExpertCount = 0;
+    // Experts active per token (MoE): only their weights are read for each token.
+    int32 ExpertUsedCount = 0;
     int64 FileSize = 0;
     int64 RepeatingLayerBytes = 0;
     int64 NonRepeatingBytes = 0;

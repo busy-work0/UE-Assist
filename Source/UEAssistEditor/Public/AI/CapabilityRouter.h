@@ -13,6 +13,10 @@ struct FUEAssistTaskSpec
     EUEAssistWorkType WorkType = EUEAssistWorkType::TextCode;
     EUEAssistRoute Route = EUEAssistRoute::Auto;
     bool bPlanOnly = false;
+    // Chat: tasks of the same conversation send the earlier exchanges back to the model (Texte / Code).
+    FString ConversationId;
+    // Files joined as references (documents, code, images, PDF).
+    TArray<FString> Attachments;
 };
 
 enum class EUEAssistRouteKind : uint8
@@ -23,7 +27,8 @@ enum class EUEAssistRouteKind : uint8
     ActionPlan,
     PythonScript,
     CodeChange,
-    OnlineMedia
+    OnlineMedia,
+    LocalImage
 };
 
 struct FUEAssistRouteDecision
@@ -55,5 +60,6 @@ public:
     // Identifier under which capability scores are recorded ("local", online provider or media job id).
     static FString CapabilityId(const FUEAssistRouteDecision& Decision);
 
-    FUEAssistRouteDecision Resolve(const FUEAssistTaskSpec& Spec, const FProviderRegistry& Providers, const FOnlineMediaJobProvider* OnlineMedia) const;
+    // LocalImage (optional): stable-diffusion.cpp for images generated on this PC.
+    FUEAssistRouteDecision Resolve(const FUEAssistTaskSpec& Spec, const FProviderRegistry& Providers, const FOnlineMediaJobProvider* OnlineMedia, const class FLocalImageGenerator* LocalImage = nullptr) const;
 };

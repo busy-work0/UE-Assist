@@ -8,6 +8,7 @@ class FUEAssistResourceGovernor;
 class FUEAssistToolRegistry;
 class FLocalLlamaServer;
 class FOnlineMediaJobProvider;
+class FLocalImageGenerator;
 class FProviderRegistry;
 
 struct FUEAssistServices
@@ -15,6 +16,7 @@ struct FUEAssistServices
     TSharedPtr<FUEAssistResourceGovernor> Governor;
     TSharedPtr<FLocalLlamaServer> LocalServer;
     TSharedPtr<FOnlineMediaJobProvider> OnlineMedia;
+    TSharedPtr<FLocalImageGenerator> LocalImage;
     TSharedPtr<FProviderRegistry> Providers;
     TSharedPtr<FUEAssistToolRegistry> Tools;
     TSharedPtr<FAgentOrchestrator> Orchestrator;

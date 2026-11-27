@@ -1,21 +1,11 @@
 #include "AI/OnlineLLMProvider.h"
 
 #include "AI/UEAssistHttpStream.h"
+#include "Core/UEAssistAttachments.h"
 #include "Core/UEAssistJson.h"
 #include "UEAssistSettings.h"
 #include "Runtime/UEAssistCredentials.h"
 #include "Runtime/UEAssistOnlineSession.h"
-
-namespace
-{
-    TSharedPtr<FJsonValue> MakeMessage(const TCHAR* Role, const FString& Content)
-    {
-        TSharedRef<FJsonObject> Message = MakeShared<FJsonObject>();
-        Message->SetStringField(TEXT("role"), Role);
-        Message->SetStringField(TEXT("content"), Content);
-        return MakeShared<FJsonValueObject>(Message);
-    }
-}
 
 FString FOnlineLLMProvider::GetProviderId() const
 {
@@ -105,7 +95,8 @@ bool FOnlineLLMProvider::BuildStreamRequest(const FUEAssistRequest& Request, FUE
             SystemBlock->SetObjectField(TEXT("cache_control"), CacheControl);
             Body->SetArrayField(TEXT("system"), { MakeShared<FJsonValueObject>(SystemBlock) });
         }
-        Body->SetArrayField(TEXT("messages"), { MakeMessage(TEXT("user"), Request.Prompt) });
+        // Earlier turns, then the message; images and PDF become image and document blocks.
+        Body->SetArrayField(TEXT("messages"), UEAssist::Attachments::BuildAnthropicMessages(Request));
         if (Request.ResponseSchema.IsValid())
         {
             TSharedRef<FJsonObject> Format = MakeShared<FJsonObject>();
@@ -136,12 +127,12 @@ bool FOnlineLLMProvider::BuildStreamRequest(const FUEAssistRequest& Request, FUE
         Out.Url = BaseUrl + TEXT("/chat/completions");
         Out.Headers.Add(TEXT("Authorization"), TEXT("Bearer ") + FUEAssistCredentials::Get(Settings->OpenAIApiKeyName));
 
-        TArray<TSharedPtr<FJsonValue>> Messages;
-        if (!Request.SystemInstruction.IsEmpty())
+        if (!bOfficialOpenAI && Request.HasAttachmentOfKind(EUEAssistAttachmentKind::Pdf))
         {
-            Messages.Add(MakeMessage(TEXT("system"), Request.SystemInstruction));
+            OutError = TEXT("Ce fournisseur compatible OpenAI ne reçoit pas les PDF : exporte le document en .txt ou .md (Anthropic et l'API officielle d'OpenAI lisent les PDF).");
+            return false;
         }
-        Messages.Add(MakeMessage(TEXT("user"), Request.Prompt));
+        const TArray<TSharedPtr<FJsonValue>> Messages = UEAssist::Attachments::BuildOpenAIMessages(Request, bOfficialOpenAI);
         Body->SetStringField(TEXT("model"), Model);
         Body->SetArrayField(TEXT("messages"), Messages);
         if (bOfficialOpenAI)

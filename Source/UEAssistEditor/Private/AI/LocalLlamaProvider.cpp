@@ -2,6 +2,7 @@
 
 #include "AI/UEAssistHttpStream.h"
 #include "AI/LocalLlamaServer.h"
+#include "Core/UEAssistAttachments.h"
 #include "Core/UEAssistJson.h"
 #include "Core/UEAssistTuning.h"
 #include "UEAssistSettings.h"
@@ -59,6 +60,11 @@ void FLocalLlamaProvider::ExecuteAsync(const FUEAssistRequest& Request, FUEAssis
         Fail(Reason);
         return;
     }
+    if (Request.HasAttachmentOfKind(EUEAssistAttachmentKind::Pdf))
+    {
+        Fail(TEXT("Le modèle local ne lit pas les PDF : exporte le document en .txt ou .md, ou utilise le moteur en ligne (Anthropic lit les PDF)."));
+        return;
+    }
 
     const UUEAssistSettings* Settings = GetDefault<UUEAssistSettings>();
     if (Governor->IsPlayInEditorActive() && Settings->bUnloadModelDuringPIE)
@@ -93,6 +99,13 @@ void FLocalLlamaProvider::ExecuteAsync(const FUEAssistRequest& Request, FUEAssis
             Self->Finish(CallId, MoveTemp(Response), OnComplete);
             return;
         }
+        if (Request.HasAttachmentOfKind(EUEAssistAttachmentKind::Image) && !Self->Server->GetStatus().bVision)
+        {
+            FUEAssistResponse Response;
+            Response.Error = TEXT("Ce modèle local ne lit pas les images : il faut un modèle vision (Qwen-VL, Gemma 3, Mistral Small 3.x...) avec son fichier mmproj*.gguf dans le même dossier, ou le réglage Local > Vision > Projecteur. Sinon, retire l'image ou utilise le moteur en ligne.");
+            Self->Finish(CallId, MoveTemp(Response), OnComplete);
+            return;
+        }
         Self->StartChat(CallId, Request, OnChunk, OnComplete);
     });
 }
@@ -101,18 +114,8 @@ void FLocalLlamaProvider::StartChat(uint64 CallId, const FUEAssistRequest& Reque
 {
     const UUEAssistSettings* Settings = GetDefault<UUEAssistSettings>();
 
-    TArray<TSharedPtr<FJsonValue>> Messages;
-    if (!Request.SystemInstruction.IsEmpty())
-    {
-        TSharedRef<FJsonObject> System = MakeShared<FJsonObject>();
-        System->SetStringField(TEXT("role"), TEXT("system"));
-        System->SetStringField(TEXT("content"), Request.SystemInstruction);
-        Messages.Add(MakeShared<FJsonValueObject>(System));
-    }
-    TSharedRef<FJsonObject> User = MakeShared<FJsonObject>();
-    User->SetStringField(TEXT("role"), TEXT("user"));
-    User->SetStringField(TEXT("content"), Request.Prompt);
-    Messages.Add(MakeShared<FJsonValueObject>(User));
+    // System prompt, earlier turns of the conversation, then the message with its attachments (images as data URI).
+    const TArray<TSharedPtr<FJsonValue>> Messages = UEAssist::Attachments::BuildOpenAIMessages(Request, false);
 
     // Reasoning models spend their whole budget thinking on a small GPU: answer directly unless the user allows it.
     const bool bThinking = Settings->bLocalModelThinking;
@@ -182,6 +185,10 @@ void FLocalLlamaProvider::Finish(uint64 CallId, FUEAssistResponse&& Response, co
     if (Response.Model.IsEmpty())
     {
         Response.Model = FPaths::GetBaseFilename(ResolveModelPath());
+    }
+    if (Response.Error.Contains(TEXT("Failed to load image"), ESearchCase::IgnoreCase))
+    {
+        Response.Error += TEXT(" : llama.cpp n'a pas pu décoder l'image jointe (fichier abîmé ou format inhabituel). Réenregistre-la en PNG ou JPG standard.");
     }
     if (Response.DurationSeconds <= 0.0)
     {

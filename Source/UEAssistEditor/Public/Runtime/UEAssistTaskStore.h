@@ -26,6 +26,12 @@ struct UEASSISTEDITOR_API FUEAssistTaskRecord
     EUEAssistWorkType WorkType = EUEAssistWorkType::TextCode;
     EUEAssistRoute Route = EUEAssistRoute::Auto;
     bool bPlanOnly = false;
+    // Chat conversation this task belongs to (empty: standalone task).
+    FString ConversationId;
+    // Files joined as references (paths, read again when the task runs).
+    TArray<FString> Attachments;
+    // Full answer of a text task, sent back to the model in the next turns of the conversation.
+    FString Answer;
     EUEAssistTaskStatus Status = EUEAssistTaskStatus::Queued;
     FString ProviderId;
     // Number of times the proposal was executed (script run, files compiled, plan applied).

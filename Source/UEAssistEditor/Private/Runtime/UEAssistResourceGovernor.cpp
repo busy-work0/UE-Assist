@@ -30,6 +30,7 @@ FString FUEAssistResourceGovernor::Describe(EUEAssistGpuClient Client)
     switch (Client)
     {
     case EUEAssistGpuClient::LocalLLM: return TEXT("le modèle local");
+    case EUEAssistGpuClient::LocalImage: return TEXT("la génération d'image locale");
     default: return TEXT("personne");
     }
 }

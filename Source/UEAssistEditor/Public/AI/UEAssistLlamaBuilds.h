@@ -39,4 +39,11 @@ namespace UEAssist::LlamaBuilds
     // GPU the offload is computed for: llama.cpp skips integrated GPUs when a dedicated one exists, so a dedicated GPU
     // comes first, then the most free VRAM. INDEX_NONE when the list is empty.
     UEASSISTEDITOR_API int32 PickGpu(const TArray<FUEAssistDeviceInfo>& Devices);
+
+    // Vision projector of a model: the explicit file when it exists, otherwise the mmproj*.gguf of the model folder
+    // whose name matches the model best. Empty when there is none.
+    UEASSISTEDITOR_API FString FindProjector(const FString& ModelPath, const FString& ExplicitPath);
+    // Best match among projector files for a model (names compared without "mmproj", separators and case).
+    UEASSISTEDITOR_API FString PickProjector(const FString& ModelPath, const TArray<FString>& Projectors);
+    UEASSISTEDITOR_API bool IsProjectorFile(const FString& Path);
 }

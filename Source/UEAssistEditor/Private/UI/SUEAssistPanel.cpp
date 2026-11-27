@@ -2,6 +2,14 @@
 
 #include "AI/AgentOrchestrator.h"
 #include "AI/LocalLlamaServer.h"
+#include "AI/UEAssistLlamaBuilds.h"
+#include "Core/UEAssistAttachments.h"
+#include "Core/UEAssistGguf.h"
+#include "Core/UEAssistTuning.h"
+#include "DesktopPlatformModule.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Media/LocalImageGenerator.h"
+#include "Misc/Guid.h"
 #include "UEAssistSettings.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformProcess.h"
@@ -140,10 +148,13 @@ void SUEAssistPanel::Construct(const FArguments& InArgs)
                     [
                         MakeCombo(&WorkOptions, &SelectedWork, [this]()
                         {
-                            // Images, videos and 3D only come from online providers: switch the engine instead of showing an error.
+                            // Videos and 3D only come from online providers, images too unless local generation is set up:
+                            // switch the engine instead of showing an error.
                             const EUEAssistWorkType Work = static_cast<EUEAssistWorkType>(SelectedWork->Value);
-                            const bool bMedia = Work == EUEAssistWorkType::Image || Work == EUEAssistWorkType::Video || Work == EUEAssistWorkType::Model3D;
-                            if (bMedia && IsLocalEngine() && EngineOptions.IsValidIndex(1))
+                            FString Why;
+                            const bool bOnlineOnly = Work == EUEAssistWorkType::Video || Work == EUEAssistWorkType::Model3D
+                                || (Work == EUEAssistWorkType::Image && !FLocalImageGenerator::CheckSetup(Why));
+                            if (bOnlineOnly && IsLocalEngine() && EngineOptions.IsValidIndex(1))
                             {
                                 SelectedEngine = EngineOptions[1];
                             }
@@ -274,8 +285,41 @@ TSharedRef<SWidget> SUEAssistPanel::BuildTaskView()
         + SVerticalBox::Slot().FillHeight(0.35f).Padding(0, 0, 0, 6)
         [
             SAssignNew(PromptBox, SMultiLineEditableTextBox)
-            .HintText(LOCTEXT("Hint", "Ex. : Place 30 rochers autour du centre, un sol de 50 m et un éclairage de coucher de soleil."))
+            .HintText(LOCTEXT("Hint", "Ex. : Place 30 rochers autour du centre, un sol de 50 m et un éclairage de coucher de soleil. En Texte / Code, la conversation continue d'un message à l'autre."))
             .AutoWrapText(true)
+        ]
+
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
+        [
+            SNew(SHorizontalBox)
+            + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 6, 0)
+            [
+                MakeButton(LOCTEXT("Attach", "Joindre..."), LOCTEXT("AttachTip", "Joindre des références au prochain message : images (lues par les modèles vision), PDF (en ligne), documents texte et code."),
+                    FOnClicked::CreateSP(this, &SUEAssistPanel::OnAttachClicked))
+            ]
+            + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 6, 0)
+            [
+                SNew(SBox).Visibility_Lambda([this]() { return PendingAttachments.Num() > 0 ? EVisibility::Visible : EVisibility::Collapsed; })
+                [
+                    MakeButton(LOCTEXT("ClearAttach", "Retirer"), LOCTEXT("ClearAttachTip", "Retire les pièces jointes du prochain message."),
+                        FOnClicked::CreateSP(this, &SUEAssistPanel::OnClearAttachmentsClicked))
+                ]
+            ]
+            + SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
+            [
+                SNew(STextBlock)
+                .Text_Lambda([this]() { return FText::FromString(DescribeAttachments()); })
+                .ColorAndOpacity(FSlateColor::UseSubduedForeground())
+                .AutoWrapText(true)
+            ]
+            + SHorizontalBox::Slot().AutoWidth().Padding(6, 0, 0, 0)
+            [
+                SNew(SBox).Visibility_Lambda([this]() { return IsTextWork() ? EVisibility::Visible : EVisibility::Collapsed; })
+                [
+                    MakeButton(LOCTEXT("NewChat", "Nouvelle conversation"), LOCTEXT("NewChatTip", "Repart de zéro : le modèle oublie les échanges précédents (ils restent dans l'Historique)."),
+                        FOnClicked::CreateSP(this, &SUEAssistPanel::OnNewConversationClicked))
+                ]
+            ]
         ]
 
         + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
@@ -307,10 +351,17 @@ TSharedRef<SWidget> SUEAssistPanel::BuildTaskView()
                 MakeButton(LOCTEXT("Reject", "REJETER"), LOCTEXT("RejectTip", "Abandonne la proposition affichée."),
                     FOnClicked::CreateSP(this, &SUEAssistPanel::OnRejectClicked), TAttribute<bool>::CreateLambda([this]() { return FocusAwaitsApproval(); }))
             ]
-            + SHorizontalBox::Slot().AutoWidth()
+            + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 6, 0)
             [
                 MakeButton(LOCTEXT("Cancel", "ANNULER"), LOCTEXT("CancelTip", "Arrête la tâche en cours (les tâches en file restent en file)."),
                     FOnClicked::CreateSP(this, &SUEAssistPanel::OnCancelClicked), TAttribute<bool>::CreateLambda([this]() { return IsBusy(); }))
+            ]
+            + SHorizontalBox::Slot().AutoWidth()
+            [
+                SNew(SButton)
+                .Text_Lambda([this]() { return Orchestrator.IsValid() && Orchestrator->IsPausedByUser() ? LOCTEXT("Resume", "REPRENDRE") : LOCTEXT("Pause", "PAUSE"); })
+                .ToolTipText(LOCTEXT("PauseTip", "PAUSE : la tâche en cours se termine, les tâches en file attendent. REPRENDRE : la file repart."))
+                .OnClicked(this, &SUEAssistPanel::OnPauseClicked)
             ]
         ]
 
@@ -638,7 +689,8 @@ void SUEAssistPanel::RefreshModelOptions()
         }
         FUEAssistPanelOptionPtr Option = MakeShared<FUEAssistPanelOption>();
         Option->Path = FPaths::ConvertRelativePathToFull(File);
-        Option->Label = FText::FromString(FString::Printf(TEXT("%s (%.1f Go)"), *Name, IFileManager::Get().FileSize(*File) / (1024.0 * 1024.0 * 1024.0)));
+        const bool bVision = !UEAssist::LlamaBuilds::FindProjector(Option->Path, FString()).IsEmpty();
+        Option->Label = FText::FromString(FString::Printf(TEXT("%s (%.1f Go)%s"), *Name, IFileManager::Get().FileSize(*File) / (1024.0 * 1024.0 * 1024.0), bVision ? TEXT(" [vision]") : TEXT("")));
         if (Option->Path.Equals(Current, ESearchCase::IgnoreCase))
         {
             SelectedModel = Option;
@@ -687,6 +739,11 @@ FUEAssistTaskSpec SUEAssistPanel::MakeSpec(bool bPlanOnly) const
     Spec.WorkType = SelectedWork.IsValid() ? static_cast<EUEAssistWorkType>(SelectedWork->Value) : EUEAssistWorkType::TextCode;
     Spec.Route = SelectedRoute.IsValid() ? static_cast<EUEAssistRoute>(SelectedRoute->Value) : EUEAssistRoute::Auto;
     Spec.bPlanOnly = bPlanOnly;
+    Spec.Attachments = PendingAttachments;
+    if (Spec.WorkType == EUEAssistWorkType::TextCode && !bPlanOnly)
+    {
+        Spec.ConversationId = ConversationId;
+    }
     return Spec;
 }
 
@@ -708,17 +765,53 @@ void SUEAssistPanel::RunPrompt(bool bPlanOnly)
     {
         return;
     }
-    const FUEAssistTaskSpec Spec = MakeSpec(bPlanOnly);
+    FUEAssistTaskSpec Spec = MakeSpec(bPlanOnly);
     if (Spec.Prompt.IsEmpty())
     {
         StatusMessage = TEXT("Écris d'abord une tâche.");
         return;
     }
+    // Texte / Code is a chat: each message continues the current conversation.
+    const bool bChat = Spec.WorkType == EUEAssistWorkType::TextCode && !bPlanOnly;
+    const bool bContinues = bChat && !ConversationId.IsEmpty() && Orchestrator->GetConversationTasks(ConversationId).Num() > 0;
+    if (bChat && ConversationId.IsEmpty())
+    {
+        ConversationId = FGuid::NewGuid().ToString(EGuidFormats::Digits);
+        Spec.ConversationId = ConversationId;
+    }
+    // The output shows this conversation already unless another task (plan, script...) was displayed meanwhile.
+    const FUEAssistTaskRecord* Shown = Orchestrator->GetStore().Find(FocusTaskId);
+    const bool bConversationShown = bContinues && Shown && Shown->ConversationId == ConversationId;
     const bool bQueued = IsBusy() || Orchestrator->IsQueuePaused();
     const FString TaskId = Orchestrator->Submit(Spec);
     FocusTaskId = TaskId;
-    ClearOutput();
-    AppendOutput(FString::Printf(TEXT("[%s] > %s\n\n"), *TaskId, *Spec.Prompt.Left(400)));
+    if (bContinues && !bConversationShown)
+    {
+        // Redraw the whole conversation, the new message included.
+        ShowConversation(ConversationId, TaskId);
+    }
+    else
+    {
+        if (bContinues)
+        {
+            AppendOutput(TEXT("\n\n────────────────────────────────\n"));
+        }
+        else
+        {
+            ClearOutput();
+        }
+        AppendOutput(FString::Printf(TEXT("[Toi] (%s) %s\n"), *TaskId, *Spec.Prompt.Left(4000)));
+        if (Spec.Attachments.Num() > 0)
+        {
+            AppendOutput(TEXT("[Pièces jointes] ") + UEAssist::Attachments::Describe(Spec.Attachments) + TEXT("\n"));
+        }
+        AppendOutput(bChat ? TEXT("\n[IA]\n") : TEXT("\n"));
+    }
+    PendingAttachments.Reset();
+    if (PromptBox.IsValid() && bChat)
+    {
+        PromptBox->SetText(FText::GetEmpty());
+    }
     FString Paused;
     Orchestrator->IsQueuePaused(&Paused);
     StatusMessage = bQueued ? FString::Printf(TEXT("%s ajoutée à la file. %s"), *TaskId, *Paused) : TEXT("En cours...");
@@ -737,6 +830,13 @@ void SUEAssistPanel::ShowTask(const FString& TaskId)
         return;
     }
     FocusTaskId = TaskId;
+    if (!Record->ConversationId.IsEmpty())
+    {
+        // Showing a chat task reopens its conversation: the next message continues it.
+        ConversationId = Record->ConversationId;
+        ShowConversation(Record->ConversationId, TaskId);
+        return;
+    }
     ClearOutput();
     AppendOutput(FString::Printf(TEXT("[%s] > %s\n\nÉtat : %s"), *Record->Id, *Record->Prompt.Left(2000), FUEAssistTaskStore::StatusLabel(Record->Status)));
     if (Record->Attempts > 0)
@@ -1161,17 +1261,15 @@ void SUEAssistPanel::RefreshStatusLines()
     Parts.Add(FUEAssistOnlineSession::Get().Describe());
     ResourcesLine = FString::Join(Parts, TEXT("  |  "));
 
-    AdviceLine.Reset();
+    AdviceLine = ModelAdvice();
     if (LocalServer.IsValid() && IsLocalEngine())
     {
         const FUEAssistServerStatus& Status = LocalServer->GetStatus();
-        if (Status.State == EUEAssistServerState::Ready || Status.State == EUEAssistServerState::Loading)
+        const FString ServerAdvice = Status.State == EUEAssistServerState::Ready || Status.State == EUEAssistServerState::Loading ? Status.Tuning.Advice
+            : (Status.State == EUEAssistServerState::Failed ? Status.LastError.Left(400) : FString());
+        if (!ServerAdvice.IsEmpty())
         {
-            AdviceLine = Status.Tuning.Advice;
-        }
-        else if (Status.State == EUEAssistServerState::Failed)
-        {
-            AdviceLine = Status.LastError.Left(300);
+            AdviceLine = AdviceLine.IsEmpty() ? ServerAdvice : AdviceLine + TEXT(" ") + ServerAdvice;
         }
     }
 
@@ -1199,6 +1297,163 @@ void SUEAssistPanel::RefreshStatusLines()
     {
         StepLine += FString::Printf(TEXT("  |  %d en file"), Queued);
     }
+}
+
+void SUEAssistPanel::ShowConversation(const FString& InConversationId, const FString& FocusId)
+{
+    ClearOutput();
+    bool bFirst = true;
+    for (const FString& Id : Orchestrator->GetConversationTasks(InConversationId))
+    {
+        const FUEAssistTaskRecord* Turn = Orchestrator->GetStore().Find(Id);
+        if (!Turn)
+        {
+            continue;
+        }
+        if (!bFirst)
+        {
+            AppendOutput(TEXT("\n\n────────────────────────────────\n"));
+        }
+        bFirst = false;
+        AppendOutput(FString::Printf(TEXT("[Toi] (%s) %s\n"), *Turn->Id, *Turn->Prompt.Left(4000)));
+        if (Turn->Attachments.Num() > 0)
+        {
+            AppendOutput(TEXT("[Pièces jointes] ") + UEAssist::Attachments::Describe(Turn->Attachments) + TEXT("\n"));
+        }
+        AppendOutput(TEXT("\n[IA]\n"));
+        if (!Turn->Answer.IsEmpty())
+        {
+            AppendOutput(Turn->Answer);
+        }
+        else if (Turn->IsFinished())
+        {
+            const FString Detail = Turn->LastError.IsEmpty() ? Turn->ResultSummary : Turn->LastError;
+            AppendOutput(FString::Printf(TEXT("(%s) %s"), FUEAssistTaskStore::StatusLabel(Turn->Status), *Detail));
+        }
+        else if (Turn->Status == EUEAssistTaskStatus::Queued && Id != FocusId)
+        {
+            // The focused task streams its answer here as soon as it starts.
+            AppendOutput(TEXT("(en file)"));
+        }
+    }
+    const FUEAssistTaskRecord* Focus = Orchestrator->GetStore().Find(FocusId);
+    StatusMessage = Focus ? FString::Printf(TEXT("%s : %s (conversation)"), *Focus->Id, FUEAssistTaskStore::StatusLabel(Focus->Status)) : TEXT("Conversation.");
+}
+
+FString SUEAssistPanel::DescribeAttachments() const
+{
+    if (PendingAttachments.IsEmpty())
+    {
+        return FString();
+    }
+    return FString::Printf(TEXT("Pièces jointes (%d) : %s"), PendingAttachments.Num(), *UEAssist::Attachments::Describe(PendingAttachments));
+}
+
+FReply SUEAssistPanel::OnAttachClicked()
+{
+    IDesktopPlatform* DesktopPlatform = FDesktopPlatformModule::Get();
+    if (!DesktopPlatform || !FSlateApplication::IsInitialized())
+    {
+        return FReply::Handled();
+    }
+    const void* ParentWindow = FSlateApplication::Get().FindBestParentWindowHandleForDialogs(AsShared());
+    TArray<FString> Files;
+    if (!DesktopPlatform->OpenFileDialog(ParentWindow, TEXT("Joindre des fichiers"), FString(), FString(), UEAssist::Attachments::FileDialogFilter(), EFileDialogFlags::Multiple, Files))
+    {
+        return FReply::Handled();
+    }
+    TArray<FString> Errors;
+    for (const FString& File : Files)
+    {
+        const FString Full = FPaths::ConvertRelativePathToFull(File);
+        FUEAssistAttachment Attachment;
+        FString Error;
+        // Checked now (type, size) so a bad file is refused here rather than when the task runs.
+        if (!UEAssist::Attachments::Load(Full, Attachment, Error))
+        {
+            Errors.Add(Error);
+            continue;
+        }
+        PendingAttachments.AddUnique(Full);
+    }
+    StatusMessage = Errors.IsEmpty() ? DescribeAttachments() : FString::Join(Errors, TEXT(" "));
+    RefreshStatusLines();
+    return FReply::Handled();
+}
+
+FReply SUEAssistPanel::OnClearAttachmentsClicked()
+{
+    PendingAttachments.Reset();
+    StatusMessage = TEXT("Pièces jointes retirées.");
+    RefreshStatusLines();
+    return FReply::Handled();
+}
+
+FReply SUEAssistPanel::OnNewConversationClicked()
+{
+    ConversationId.Reset();
+    FocusTaskId.Reset();
+    ClearOutput();
+    StatusMessage = TEXT("Nouvelle conversation : le modèle repart de zéro.");
+    return FReply::Handled();
+}
+
+FReply SUEAssistPanel::OnPauseClicked()
+{
+    if (Orchestrator.IsValid())
+    {
+        Orchestrator->SetPaused(!Orchestrator->IsPausedByUser());
+        StatusMessage = Orchestrator->IsPausedByUser()
+            ? TEXT("File en pause : la tâche en cours se termine, les suivantes attendent REPRENDRE.")
+            : TEXT("File reprise.");
+        RefreshStatusLines();
+    }
+    return FReply::Handled();
+}
+
+FString SUEAssistPanel::ModelAdvice() const
+{
+    if (!IsLocalEngine())
+    {
+        return FString();
+    }
+    const UUEAssistSettings* Settings = GetDefault<UUEAssistSettings>();
+    const FString Model = Settings->GetMainModel();
+    TArray<FString> Advice;
+    const EUEAssistWorkType Work = SelectedWork.IsValid() ? static_cast<EUEAssistWorkType>(SelectedWork->Value) : EUEAssistWorkType::TextCode;
+    const bool bStructured = Work == EUEAssistWorkType::UnrealActions || Work == EUEAssistWorkType::PythonScript || Work == EUEAssistWorkType::CppCode;
+    if (bStructured && !Model.IsEmpty())
+    {
+        double* Cached = ModelBillions.Find(Model);
+        if (!Cached)
+        {
+            double Billions = UEAssist::Tuning::ParseBillions(FPaths::GetBaseFilename(Model));
+            if (Billions <= 0.0 && FPaths::FileExists(Model))
+            {
+                const FUEAssistGgufInfo Info = UEAssist::Gguf::ReadInfo(Model);
+                Billions = UEAssist::Tuning::ParseBillions(Info.SizeLabel);
+                if (Billions <= 0.0)
+                {
+                    Billions = UEAssist::Tuning::ParseBillions(Info.Name);
+                }
+            }
+            Cached = &ModelBillions.Add(Model, Billions);
+        }
+        if (*Cached > 0.0 && *Cached < 7.0)
+        {
+            Advice.Add(FString::Printf(TEXT("Petit modèle (%.1fB) : pour les plans, scripts et code, un modèle de 7B ou plus réussit bien plus souvent. Sinon : moteur En ligne, ou Réglages > Équipe > Escalade automatique en ligne."), *Cached));
+        }
+    }
+    const bool bImages = PendingAttachments.ContainsByPredicate([](const FString& Path)
+    {
+        const FString Extension = FPaths::GetExtension(Path).ToLower();
+        return Extension == TEXT("png") || Extension == TEXT("jpg") || Extension == TEXT("jpeg") || Extension == TEXT("webp") || Extension == TEXT("gif");
+    });
+    if (bImages && (!Settings->bEnableVision || UEAssist::LlamaBuilds::FindProjector(Model, Settings->VisionProjectorPath.FilePath).IsEmpty()))
+    {
+        Advice.Add(TEXT("Image jointe : le modèle local actuel n'a pas de projecteur vision (mmproj*.gguf à côté du modèle) et ne pourra pas la lire."));
+    }
+    return FString::Join(Advice, TEXT(" "));
 }
 
 #undef LOCTEXT_NAMESPACE

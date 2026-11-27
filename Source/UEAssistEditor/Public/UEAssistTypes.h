@@ -41,6 +41,39 @@ enum class EUEAssistRoute : uint8
     LocalTeam
 };
 
+enum class EUEAssistAttachmentKind : uint8
+{
+    // Documents and source files: their text goes into the message.
+    Text,
+    // Read by vision models (local with a projector, online models).
+    Image,
+    // Sent as a document to online providers that read PDF.
+    Pdf
+};
+
+/** File joined to a request as a reference. */
+struct FUEAssistAttachment
+{
+    FString Name;
+    FString Path;
+    EUEAssistAttachmentKind Kind = EUEAssistAttachmentKind::Text;
+    FString MimeType;
+    // Text attachments.
+    FString Text;
+    bool bTruncated = false;
+    // Images and PDF.
+    FString Base64;
+    int64 Bytes = 0;
+};
+
+/** One earlier exchange of a conversation, sent back so the model remembers it. */
+struct FUEAssistTurn
+{
+    FString User;
+    TArray<FUEAssistAttachment> Attachments;
+    FString Assistant;
+};
+
 struct FUEAssistRequest
 {
     FString RequestId;
@@ -50,6 +83,30 @@ struct FUEAssistRequest
     float Temperature = 0.2f;
     // When set, the answer must be a JSON document following this schema.
     TSharedPtr<FJsonObject> ResponseSchema;
+    // Files joined to this message.
+    TArray<FUEAssistAttachment> Attachments;
+    // Earlier exchanges of the conversation, oldest first.
+    TArray<FUEAssistTurn> History;
+
+    bool HasAttachmentOfKind(EUEAssistAttachmentKind Kind) const
+    {
+        auto Contains = [Kind](const TArray<FUEAssistAttachment>& List)
+        {
+            return List.ContainsByPredicate([Kind](const FUEAssistAttachment& Attachment) { return Attachment.Kind == Kind; });
+        };
+        if (Contains(Attachments))
+        {
+            return true;
+        }
+        for (const FUEAssistTurn& Turn : History)
+        {
+            if (Contains(Turn.Attachments))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 };
 
 struct FUEAssistUsage

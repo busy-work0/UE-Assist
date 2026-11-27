@@ -3,6 +3,7 @@
 #include "AI/UEAssistLlamaBuilds.h"
 #include "Async/Async.h"
 #include "Core/UEAssistJson.h"
+#include "Core/UEAssistProcess.h"
 #include "UEAssistSettings.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformMisc.h"
@@ -13,7 +14,9 @@
 #include "IPAddress.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Runtime/UEAssistConfirm.h"
 #include "Runtime/UEAssistRunLogger.h"
+#include "Misc/App.h"
 #include "SocketSubsystem.h"
 #include "Sockets.h"
 
@@ -33,6 +36,8 @@ namespace
         int32 ThreadsOverride = 0;
         bool bDisableThinking = true;
         FString Signature;
+        // Vision projector to load with the model (empty: none).
+        FString ProjectorPath;
     };
 
     FString GetStateFilePath()
@@ -81,48 +86,6 @@ namespace
         return !Running.IsEmpty() && Running.Equals(FPaths::GetCleanFilename(ExePath), ESearchCase::IgnoreCase);
     }
 
-    // Runs a short command line tool and captures stdout + stderr. A tool that does not return within TimeoutSeconds
-    // is killed, so a hung executable cannot block the model preparation. False when it did not start or timed out.
-    bool ExecWithTimeout(const FString& Exe, const FString& Args, const FString& WorkingDir, double TimeoutSeconds, int32& OutReturnCode, FString& OutText)
-    {
-        OutReturnCode = -1;
-        OutText.Reset();
-        void* ReadPipe = nullptr;
-        void* WritePipe = nullptr;
-        if (!FPlatformProcess::CreatePipe(ReadPipe, WritePipe))
-        {
-            return false;
-        }
-        FProcHandle Handle = FPlatformProcess::CreateProc(*Exe, *Args, false, true, true, nullptr, 0,
-            WorkingDir.IsEmpty() ? nullptr : *WorkingDir, WritePipe, nullptr);
-        if (!Handle.IsValid())
-        {
-            FPlatformProcess::ClosePipe(ReadPipe, WritePipe);
-            return false;
-        }
-        const double Deadline = FPlatformTime::Seconds() + TimeoutSeconds;
-        bool bTimedOut = false;
-        while (FPlatformProcess::IsProcRunning(Handle))
-        {
-            OutText += FPlatformProcess::ReadPipe(ReadPipe);
-            if (FPlatformTime::Seconds() > Deadline)
-            {
-                bTimedOut = true;
-                FPlatformProcess::TerminateProc(Handle, true);
-                break;
-            }
-            FPlatformProcess::Sleep(0.01f);
-        }
-        OutText += FPlatformProcess::ReadPipe(ReadPipe);
-        if (!bTimedOut)
-        {
-            FPlatformProcess::GetProcReturnCode(Handle, &OutReturnCode);
-        }
-        FPlatformProcess::CloseProc(Handle);
-        FPlatformProcess::ClosePipe(ReadPipe, WritePipe);
-        return !bTimedOut;
-    }
-
     FString NvidiaSmiPath()
     {
 #if PLATFORM_WINDOWS
@@ -145,7 +108,7 @@ namespace
         int32 ReturnCode = 0;
         FString Out;
         FString Err;
-        if (!ExecWithTimeout(Smi, TEXT("--query-gpu=name,memory.total,memory.free --format=csv,noheader,nounits"), FString(), 15.0, ReturnCode, Out) || ReturnCode != 0)
+        if (!UEAssist::Process::ExecWithTimeout(Smi, TEXT("--query-gpu=name,memory.total,memory.free --format=csv,noheader,nounits"), FString(), 15.0, ReturnCode, Out) || ReturnCode != 0)
         {
             return -1;
         }
@@ -172,6 +135,7 @@ struct FLocalLlamaServer::FPrepared
     int32 Port = 0;
     int32 FallbackLevel = 0;
     FUEAssistGgufInfo Model;
+    FString ProjectorPath;
     bool bHasGpu = false;
     bool bGlobalVram = false;
     FUEAssistDeviceInfo Gpu;
@@ -199,14 +163,14 @@ namespace
         FString Out;
         FString Err;
         // Time limits: a build that hangs (broken driver...) is skipped instead of blocking the preparation.
-        ExecWithTimeout(ExePath, TEXT("--help"), FPaths::GetPath(ExePath), 30.0, ReturnCode, Out);
+        UEAssist::Process::ExecWithTimeout(ExePath, TEXT("--help"), FPaths::GetPath(ExePath), 30.0, ReturnCode, Out);
         Probe.Caps = UEAssist::Tuning::ParseHelp(Out + TEXT("\n") + Err);
         if (Probe.Caps.bIsServer && Probe.Caps.bListDevices)
         {
             FString DevicesOut;
             FString DevicesErr;
             int32 DevicesCode = 0;
-            if (ExecWithTimeout(ExePath, TEXT("--list-devices"), FPaths::GetPath(ExePath), 90.0, DevicesCode, DevicesOut))
+            if (UEAssist::Process::ExecWithTimeout(ExePath, TEXT("--list-devices"), FPaths::GetPath(ExePath), 90.0, DevicesCode, DevicesOut))
             {
                 Probe.bDevicesProbed = true;
                 Probe.Devices = UEAssist::Tuning::ParseListDevices(DevicesOut + TEXT("\n") + DevicesErr);
@@ -283,6 +247,7 @@ namespace
                     Result->Tuning.KvCacheType = State->GetStringField(TEXT("kv_cache"));
                     Result->Tuning.TotalLayers = Result->AdoptTotalLayers;
                     Result->Model = UEAssist::Gguf::ReadInfo(ModelPath);
+                    State->TryGetStringField(TEXT("projector"), Result->ProjectorPath);
                     FString RunningBuild;
                     if (State->TryGetStringField(TEXT("build"), RunningBuild) && !RunningBuild.IsEmpty())
                     {
@@ -313,6 +278,7 @@ namespace
         Input.ContextOverride = Settings.ContextOverride;
         Input.ThreadsOverride = Settings.ThreadsOverride;
         Input.PhysicalCores = FPlatformMisc::NumberOfCores();
+        Input.FreeRamMiB = static_cast<int64>(FPlatformMemory::GetStats().AvailablePhysical / (1024 * 1024));
         Input.FallbackLevel = FallbackLevel;
 
         Input.bDevicesProbed = Probe.bDevicesProbed;
@@ -336,6 +302,22 @@ namespace
 
         Input.Model = UEAssist::Gguf::ReadInfo(ModelPath);
         Result->Model = Input.Model;
+        FString ProjectorNote;
+        if (!Settings.ProjectorPath.IsEmpty())
+        {
+            if (Caps.bMmproj)
+            {
+                Result->ProjectorPath = Settings.ProjectorPath;
+                if (Input.bHasGpu)
+                {
+                    Input.ExtraGpuMiB = IFileManager::Get().FileSize(*Settings.ProjectorPath) / (1024 * 1024);
+                }
+            }
+            else
+            {
+                ProjectorNote = TEXT("Projecteur vision trouvé, mais ce llama-server ne gère pas --mmproj : vision désactivée (mets llama.cpp à jour).");
+            }
+        }
         Result->bHasGpu = Input.bHasGpu;
         Result->Gpu = Input.Gpu;
         Result->Tuning = UEAssist::Tuning::Compute(Input);
@@ -370,6 +352,10 @@ namespace
             }
         }
         Result->Tuning.Reasons.Insert(BuildReason, 0);
+        if (!ProjectorNote.IsEmpty())
+        {
+            Result->Tuning.Reasons.Add(ProjectorNote);
+        }
         if (!Settings.SetupNote.IsEmpty())
         {
             Result->Tuning.Reasons.Insert(Settings.SetupNote, 0);
@@ -389,7 +375,7 @@ namespace
             return Result;
         }
 
-        Result->Arguments = UEAssist::Tuning::BuildServerArguments(Result->Tuning, Caps, ModelPath, Result->Port, FLocalLlamaServer::GetServerLogPath(), Settings.bDisableThinking);
+        Result->Arguments = UEAssist::Tuning::BuildServerArguments(Result->Tuning, Caps, ModelPath, Result->Port, FLocalLlamaServer::GetServerLogPath(), Settings.bDisableThinking, Result->ProjectorPath);
         Result->bOk = true;
         return Result;
     }
@@ -429,8 +415,11 @@ FString FLocalLlamaServer::ComputeSignature(const FString& ModelPath) const
     {
         Builds += Candidate.ExePath + TEXT("@") + IFileManager::Get().GetTimeStamp(*Candidate.ExePath).ToString() + TEXT(";");
     }
-    return FString::Printf(TEXT("%s|%s|%lld|%s|%d|%.2f|%d|%d|%d|%d"),
+    // The vision projector (found or chosen) is part of the configuration.
+    const FString Projector = Settings->bEnableVision ? UEAssist::LlamaBuilds::FindProjector(ModelPath, Settings->VisionProjectorPath.FilePath) : FString();
+    return FString::Printf(TEXT("%s|%s|%s|%lld|%s|%d|%.2f|%d|%d|%d|%d"),
         *Builds,
+        *Projector,
         *ModelPath,
         IFileManager::Get().FileSize(*ModelPath),
         *ModelTime.ToString(),
@@ -536,6 +525,7 @@ void FLocalLlamaServer::EnsureReady(const FString& ModelPath, FReadyCallback OnR
     Status.State = EUEAssistServerState::Preparing;
     Signature = NewSignature;
     SkippedBuilds = 0;
+    bSkipProjector = false;
     if (OnReady) { Pending.Add(MoveTemp(OnReady)); }
     BeginPrepare(ModelPath, 0);
 }
@@ -562,6 +552,10 @@ void FLocalLlamaServer::BeginPrepare(const FString& ModelPath, int32 FallbackLev
     Launch.ThreadsOverride = Settings->ThreadsOverride;
     Launch.bDisableThinking = !Settings->bLocalModelThinking;
     Launch.Signature = Signature;
+    if (Settings->bEnableVision && !bSkipProjector)
+    {
+        Launch.ProjectorPath = UEAssist::LlamaBuilds::FindProjector(ModelPath, Settings->VisionProjectorPath.FilePath);
+    }
 
     Status.State = EUEAssistServerState::Preparing;
     Status.FallbackLevel = FallbackLevel;
@@ -595,6 +589,27 @@ void FLocalLlamaServer::OnPrepared(uint64 PrepareGeneration, TSharedPtr<FPrepare
         return;
     }
 
+    // A model that only fits by reading from the disk (or that will be very slow) is never refused: the user sees the
+    // estimate and decides. Asked once per model and session, never in unattended runs or automation tests.
+    const FUEAssistTuning& Planned = Prepared->Tuning;
+    if (!Prepared->bAdopt && Planned.bSlow && Prepared->FallbackLevel == 0 && GetDefault<UUEAssistSettings>()->bConfirmSlowModelLoad
+        && !FApp::IsUnattended() && !GIsAutomationTesting && !AcceptedSlowModels.Contains(Status.ModelPath))
+    {
+        const FString Message = FString::Printf(TEXT("%s ne tient pas entièrement en mémoire rapide sur ce PC.\n\nRépartition estimée : %.1f Go sur le GPU, %.1f Go en RAM, %.1f Go relus depuis le disque.\n%s.\n\nLe modèle fonctionnera, mais lentement. Le charger quand même ?\n(Non : choisis un modèle plus petit, une quantification plus légère ou le moteur en ligne.)"),
+            *FPaths::GetCleanFilename(Status.ModelPath), Planned.GpuMiB / 1024.0, Planned.RamMiB / 1024.0, Planned.DiskMiB / 1024.0,
+            Planned.SpeedSummary.IsEmpty() ? TEXT("Vitesse inconnue") : *(Planned.SpeedSummary.Left(1).ToUpper() + Planned.SpeedSummary.RightChop(1)));
+        if (!UEAssist::Confirm(NSLOCTEXT("UEAssistServer", "SlowTitle", "Modèle lent sur ce PC"), FText::FromString(Message)))
+        {
+            Status.State = EUEAssistServerState::Failed;
+            Status.LastError = TEXT("Chargement annulé : modèle trop lent pour ce PC selon l'estimation. Choisis un modèle plus petit, une quantification plus légère ou le moteur en ligne (ou relance pour l'accepter).");
+            FUEAssistRunLogger::Append(TEXT("llama-server: ") + Status.LastError);
+            Signature.Reset();
+            CompletePending(false, Status.LastError);
+            return;
+        }
+        AcceptedSlowModels.Add(Status.ModelPath);
+    }
+
     ExePath = Prepared->ExePath;
     Status.Build = Prepared->Build;
     Status.Port = Prepared->Port;
@@ -604,6 +619,8 @@ void FLocalLlamaServer::OnPrepared(uint64 PrepareGeneration, TSharedPtr<FPrepare
     Status.bGlobalVram = Prepared->bGlobalVram;
     Status.Gpu = Prepared->Gpu;
     Status.FallbackLevel = Prepared->FallbackLevel;
+    Status.ProjectorPath = Prepared->ProjectorPath;
+    Status.bVision = !Prepared->ProjectorPath.IsEmpty();
 
     if (Prepared->bAdopt)
     {
@@ -651,7 +668,9 @@ bool FLocalLlamaServer::TickHealth(float)
     {
         HealthTicker.Reset();
         const FString Tail = LogTail(1500);
-        OnLaunchFailed(FString::Printf(TEXT("llama-server s'est arrêté pendant le chargement. Fin du journal :\n%s"), *Tail), UEAssist::Tuning::LooksLikeOutOfMemory(Tail));
+        const FString Explanation = UEAssist::Tuning::DescribeLoadFailure(LogTail(20000));
+        OnLaunchFailed(FString::Printf(TEXT("%sllama-server s'est arrêté pendant le chargement. Fin du journal :\n%s"),
+            Explanation.IsEmpty() ? TEXT("") : *(Explanation + TEXT("\n\n")), *Tail), UEAssist::Tuning::LooksLikeOutOfMemory(Tail));
         return false;
     }
 
@@ -710,8 +729,10 @@ void FLocalLlamaServer::OnHealthy()
     }
 
     WriteStateFile();
-    FUEAssistRunLogger::Append(FString::Printf(TEXT("llama-server prêt en %.1f s (port %d, couches GPU %d/%d, contexte %d, cache KV %s)."),
-        Status.LastLoadSeconds, Status.Port, Status.ActualGpuLayers, Status.ActualTotalLayers, Status.Tuning.ContextSize, *Status.Tuning.KvCacheType));
+    // Recent llama.cpp builds no longer log the offloaded layer count: the VRAM taken is measured just after.
+    const FString Layers = Status.ActualGpuLayers >= 0 ? FString::Printf(TEXT("couches GPU %d/%d"), Status.ActualGpuLayers, Status.ActualTotalLayers) : FString(TEXT("couches GPU réparties par llama.cpp"));
+    FUEAssistRunLogger::Append(FString::Printf(TEXT("llama-server prêt en %.1f s (port %d, %s, contexte %d, cache KV %s%s)."),
+        Status.LastLoadSeconds, Status.Port, *Layers, Status.Tuning.ContextSize, *Status.Tuning.KvCacheType, Status.bVision ? TEXT(", vision") : TEXT("")));
     MeasureModelVram();
     CompletePending(true, FString());
 }
@@ -749,6 +770,14 @@ void FLocalLlamaServer::OnLaunchFailed(const FString& Error, bool bMayBeOutOfMem
     IFileManager::Get().Delete(*GetStateFilePath(), false, true, true);
 
     const UUEAssistSettings* Settings = GetDefault<UUEAssistSettings>();
+    // A projector that does not fit the model (or this llama.cpp) stops the load: run the model without vision.
+    if (!bMayBeOutOfMemory && !bShuttingDown && Status.bVision && !bSkipProjector)
+    {
+        bSkipProjector = true;
+        FUEAssistRunLogger::Append(FString::Printf(TEXT("llama-server: échec au chargement avec le projecteur vision %s, nouvel essai sans la vision. %s"), *Status.ProjectorPath, *Error.Left(600)));
+        BeginPrepare(Status.ModelPath, Status.FallbackLevel);
+        return;
+    }
     if (bMayBeOutOfMemory && !bShuttingDown && Settings->GpuLayersOverride < 0 && Status.FallbackLevel < UEAssist::Tuning::MaxFallbackLevel)
     {
         const int32 NextLevel = Status.FallbackLevel + 1;
@@ -874,6 +903,7 @@ void FLocalLlamaServer::WriteStateFile() const
     State->SetNumberField(TEXT("total_layers"), Status.ActualTotalLayers);
     State->SetNumberField(TEXT("context"), Status.Tuning.ContextSize);
     State->SetStringField(TEXT("kv_cache"), Status.Tuning.KvCacheType);
+    State->SetStringField(TEXT("projector"), Status.ProjectorPath);
     FFileHelper::SaveStringToFile(UEAssist::Json::Serialize(State), *GetStateFilePath(), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
 }
 
@@ -917,6 +947,10 @@ FString FLocalLlamaServer::DescribeStatus() const
         if (!Status.Build.IsEmpty())
         {
             Text += FString::Printf(TEXT(" | llama.cpp %s"), *Status.Build);
+        }
+        if (Status.bVision)
+        {
+            Text += TEXT(" | vision");
         }
         if (Status.LastTokensPerSecond > 0.0)
         {

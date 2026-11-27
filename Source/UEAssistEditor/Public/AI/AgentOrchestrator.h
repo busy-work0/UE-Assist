@@ -9,6 +9,7 @@
 
 class FProviderRegistry;
 class FOnlineMediaJobProvider;
+class FLocalImageGenerator;
 
 struct FUEAssistTaskResult
 {
@@ -44,6 +45,8 @@ public:
     void Initialize(TSharedRef<FProviderRegistry> InProviders, TSharedPtr<FUEAssistToolRegistry> InTools,
         TSharedPtr<FOnlineMediaJobProvider> InOnlineMedia, const FString& StorePath = FString());
     void Shutdown();
+    // Images generated on this PC (stable-diffusion.cpp).
+    void SetLocalImageGenerator(TSharedPtr<FLocalImageGenerator> InLocalImage) { LocalImage = InLocalImage; }
 
     FUEAssistRouteDecision PreviewRoute(const FUEAssistTaskSpec& Spec) const;
 
@@ -66,8 +69,13 @@ public:
     FUEAssistTaskStore& GetStore() { return Store; }
     bool IsBusy() const { return bRunning; }
     bool IsUsingLocalModel() const;
-    // The queue waits while a script or code proposal is pending: the next task may depend on it.
+    // The queue waits while a script or code proposal is pending (the next task may depend on it) or the user paused it.
     bool IsQueuePaused(FString* OutReason = nullptr) const;
+    // PAUSE / REPRENDRE: the running task finishes, queued tasks wait until the queue is resumed.
+    void SetPaused(bool bPaused);
+    bool IsPausedByUser() const { return bUserPaused; }
+    // Earlier exchanges of a conversation, oldest first (finished text tasks with an answer), without ExcludeTaskId.
+    TArray<FString> GetConversationTasks(const FString& ConversationId) const;
     FString GetCurrentTaskId() const { return bRunning ? Run.TaskId : FString(); }
     int32 CountQueued() const;
 
@@ -131,9 +139,16 @@ private:
         int32 ReviewFailures = 0;
         // Last model answer of the generation: its timing and model name are shown with the proposal.
         FUEAssistResponse LastResponse;
+        // Files joined to the task, read when it starts.
+        TArray<FUEAssistAttachment> Attachments;
     };
 
     FUEAssistRequest MakeRequest(const FString& Prompt, ERole Role) const;
+    // Adds the task's attachments and, for chat, the earlier exchanges of the conversation.
+    void AddTaskContext(FUEAssistRequest& Request, bool bWithHistory) const;
+    TArray<FUEAssistTurn> BuildHistory(int32 PromptChars) const;
+    // Local engine gave up (corrections exhausted, invalid proposals): the same request goes online when allowed.
+    bool MaybeEscalateOnline(const FString& TaskId);
     TSharedRef<FJsonObject> MakeSchema(EUEAssistProposalKind Kind) const;
     static TSharedRef<FJsonObject> MakeReviewSchema();
 
@@ -174,6 +189,7 @@ private:
     TSharedPtr<FProviderRegistry> Providers;
     TSharedPtr<FUEAssistToolRegistry> Tools;
     TSharedPtr<FOnlineMediaJobProvider> OnlineMedia;
+    TSharedPtr<FLocalImageGenerator> LocalImage;
     FCapabilityRouter Router;
     FUEAssistTaskStore Store;
 
@@ -188,4 +204,5 @@ private:
     bool bRelaunchAfterBuild = true;
     bool bQuitEditorForBuild = true;
     bool bRecordCapabilities = true;
+    bool bUserPaused = false;
 };

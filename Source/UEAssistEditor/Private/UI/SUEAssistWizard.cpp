@@ -4,7 +4,12 @@
 #include "AI/UEAssistLlamaBuilds.h"
 #include "Core/UEAssistGguf.h"
 #include "Core/UEAssistTuning.h"
+#include "Core/UEAssistProcess.h"
 #include "DesktopPlatformModule.h"
+#include "Modules/ModuleManager.h"
+#include "Runtime/UEAssistConfirm.h"
+#include "AI/LocalLlamaServer.h"
+#include "UEAssistEditorModule.h"
 #include "Framework/Application/SlateApplication.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformMisc.h"
@@ -252,7 +257,7 @@ void SUEAssistWizard::Construct(const FArguments& InArgs)
                 + SScrollBox::Slot().Padding(0, 0, 0, 10)
                 [
                     SNew(STextBlock)
-                    .Text(LOCTEXT("Intro", "Trois étapes, environ une minute. Rien n'est téléchargé : l'assistant utilise ce qui est déjà sur ce PC. Tout reste modifiable ensuite dans les réglages."))
+                    .Text(LOCTEXT("Intro", "Trois étapes, environ une minute. Rien n'est téléchargé sans ton accord : l'assistant utilise ce qui est déjà sur ce PC. Tout reste modifiable ensuite dans les réglages."))
                     .AutoWrapText(true)
                 ]
 
@@ -277,7 +282,25 @@ void SUEAssistWizard::Construct(const FArguments& InArgs)
                         .OnClicked_Lambda([this]() { DetectServer(); return FReply::Handled(); })
                     ]
                 ]
-                + SScrollBox::Slot().Padding(0, 0, 0, 12)[ Note([this]() { return ServerLine; }) ]
+                + SScrollBox::Slot().Padding(0, 0, 0, 4)[ Note([this]() { return ServerLine; }) ]
+                + SScrollBox::Slot().Padding(0, 0, 0, 12)
+                [
+                    SNew(SHorizontalBox)
+                    + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 6, 0)
+                    [
+                        SNew(SButton)
+                        .Text(LOCTEXT("UpdateLlama", "Mettre à jour llama.cpp"))
+                        .ToolTipText(LOCTEXT("UpdateLlamaTip", "Télécharge la dernière version officielle de llama.cpp (pour les modèles récents). Le modèle local est d'abord arrêté ; une fenêtre PowerShell montre le téléchargement."))
+                        .OnClicked_Lambda([this]() { RunToolScript(TEXT("Get-LlamaCpp.ps1"), TEXT("-Tag latest"), true); return FReply::Handled(); })
+                    ]
+                    + SHorizontalBox::Slot().AutoWidth()
+                    [
+                        SNew(SButton)
+                        .Text(LOCTEXT("InstallSd", "Installer la génération d'images"))
+                        .ToolTipText(LOCTEXT("InstallSdTip", "Télécharge stable-diffusion.cpp (build Vulkan, environ 90 Mo) pour générer des images sur ce PC. Choisis ensuite un modèle image dans Réglages > Média > Image locale."))
+                        .OnClicked_Lambda([this]() { RunToolScript(TEXT("Get-StableDiffusionCpp.ps1"), FString(), false); return FReply::Handled(); })
+                    ]
+                ]
 
                 // 2. Models.
                 + SScrollBox::Slot().Padding(0, 0, 0, 4)[ Heading(LOCTEXT("Step2", "2. Modèle local")) ]
@@ -486,6 +509,7 @@ SUEAssistWizard::FModelRowPtr SUEAssistWizard::MakeModelRow(const FString& File)
         Input.Profile = Profile;
         Input.MarginGB = Settings->UnrealVramMarginGB;
         Input.PhysicalCores = FPlatformMisc::NumberOfCores();
+        Input.FreeRamMiB = static_cast<int64>(FPlatformMemory::GetStats().AvailablePhysical / (1024 * 1024));
         const FUEAssistTuning Tuning = UEAssist::Tuning::Compute(Input);
         Row->GpuLayers = Tuning.EstimatedGpuLayers;
         Row->TotalLayers = Tuning.TotalLayers > 0 ? Tuning.TotalLayers : Input.Model.BlockCount;
@@ -505,6 +529,14 @@ SUEAssistWizard::FModelRowPtr SUEAssistWizard::MakeModelRow(const FString& File)
         else
         {
             Estimate = TEXT("trop gros pour la VRAM libre : CPU (lent)");
+        }
+        if (Tuning.EstimatedTokensPerSecond > 0.0)
+        {
+            Estimate += FString::Printf(TEXT(", ~%.1f tok/s"), Tuning.EstimatedTokensPerSecond);
+        }
+        if (Tuning.DiskMiB > 256.0)
+        {
+            Estimate += TEXT(", lit en partie depuis le disque (très lent)");
         }
     }
     Row->Label = FString::Printf(TEXT("%s  (%.1f Go, %s)"), *FPaths::GetCleanFilename(File), Row->SizeGB, *Estimate);
@@ -679,6 +711,28 @@ void SUEAssistWizard::CloseWindow()
     {
         Pinned->RequestDestroyWindow();
     }
+}
+
+void SUEAssistWizard::RunToolScript(const FString& Script, const FString& Arguments, bool bStopLocalModel)
+{
+    if (!UEAssist::Confirm(LOCTEXT("DownloadTitle", "Téléchargement"),
+        FText::Format(LOCTEXT("DownloadBody", "Lancer {0} ?\nLe script télécharge les fichiers officiels depuis GitHub (empreintes SHA-256 vérifiées) dans le dossier ThirdParty du plugin."), FText::FromString(Script))))
+    {
+        return;
+    }
+    if (bStopLocalModel)
+    {
+        // Windows cannot replace DLLs in use: llama-server must be stopped first.
+        const FUEAssistEditorModule& Module = FModuleManager::GetModuleChecked<FUEAssistEditorModule>(TEXT("UEAssistEditor"));
+        if (Module.GetServices().LocalServer.IsValid())
+        {
+            Module.GetServices().LocalServer->Stop(TEXT("Mise à jour de llama.cpp."));
+        }
+    }
+    FString Error;
+    ServerLine = UEAssist::Process::LaunchToolScript(Script, Arguments, Error)
+        ? FString::Printf(TEXT("%s lancé dans une fenêtre PowerShell. Une fois terminé, le nouveau moteur est utilisé au prochain chargement."), *Script)
+        : Error;
 }
 
 #undef LOCTEXT_NAMESPACE

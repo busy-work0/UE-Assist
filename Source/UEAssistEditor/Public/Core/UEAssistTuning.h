@@ -25,6 +25,7 @@ struct FUEAssistServerCaps
     bool bFlashAttnValue = false;
     bool bFlashAttnFlag = false;
     bool bFitTarget = false;
+    bool bMmproj = false;
 };
 
 struct FUEAssistTuningInput
@@ -43,6 +44,11 @@ struct FUEAssistTuningInput
     int32 PhysicalCores = 4;
     FUEAssistServerCaps Caps;
     int32 FallbackLevel = 0;
+    // VRAM taken next to the model, such as a vision projector (mmproj): removed from the layer budget.
+    int64 ExtraGpuMiB = 0;
+    // Free system RAM when the model is loaded (0 = unknown). Weights that fit neither in VRAM nor in RAM are read
+    // from the disk through the memory-mapped file: it works, but slowly.
+    int64 FreeRamMiB = 0;
 };
 
 struct FUEAssistTuning
@@ -60,6 +66,15 @@ struct FUEAssistTuning
     int32 Threads = 1;
     TArray<FString> Reasons;
     FString Advice;
+    // Where the weights go (MiB) and the speed it gives (generation, tokens per second; 0 = unknown).
+    double GpuMiB = 0.0;
+    double RamMiB = 0.0;
+    double DiskMiB = 0.0;
+    double EstimatedTokensPerSecond = 0.0;
+    // Slow but working: part of the model read from the disk, or under 2 tokens per second. Never a reason to refuse.
+    bool bSlow = false;
+    // "~1.4 tok/s ; une réponse de 300 tokens ≈ 3 min 30 s".
+    FString SpeedSummary;
 };
 
 namespace UEAssist::Tuning
@@ -87,11 +102,22 @@ namespace UEAssist::Tuning
     UEASSISTEDITOR_API FUEAssistTuning Compute(const FUEAssistTuningInput& Input);
 
     // bDisableThinking adds --reasoning-budget 0 so reasoning models answer directly.
-    UEASSISTEDITOR_API FString BuildServerArguments(const FUEAssistTuning& Tuning, const FUEAssistServerCaps& Caps, const FString& ModelPath, int32 Port, const FString& LogFile, bool bDisableThinking);
+    // ProjectorPath (optional) loads a vision projector with --mmproj.
+    UEASSISTEDITOR_API FString BuildServerArguments(const FUEAssistTuning& Tuning, const FUEAssistServerCaps& Caps, const FString& ModelPath, int32 Port, const FString& LogFile, bool bDisableThinking, const FString& ProjectorPath = FString());
 
     UEASSISTEDITOR_API bool ParseOffloadedLayers(const FString& LogText, int32& OutOffloaded, int32& OutTotal);
     UEASSISTEDITOR_API bool LooksLikeOutOfMemory(const FString& LogText);
+    // Clear explanation for a known load failure in the llama-server log (model too recent for this llama.cpp,
+    // corrupt or partial file...); empty when the log shows none.
+    UEASSISTEDITOR_API FString DescribeLoadFailure(const FString& LogText);
+    // Parameter count in billions from a GGUF size label or a file name ("9B", "Qwen3-0.6B-Q4", "8x7B" -> 56); 0 when unknown.
+    UEASSISTEDITOR_API double ParseBillions(const FString& Text);
 
+    // Generation speed from where the weights are: each token reads the active weights once, from VRAM (~150 GB/s),
+    // RAM (~16 GB/s, CPU-bound) or the disk (~1 GB/s, memory-mapped file). MoE models only read the active experts.
+    UEASSISTEDITOR_API double EstimateTokensPerSecond(const FUEAssistGgufInfo& Model, double GpuMiB, double RamMiB, double DiskMiB);
+    // "45 s", "3 min 30 s", "1 h 05 min".
+    UEASSISTEDITOR_API FString FormatDuration(double Seconds);
     // timeout = max_tokens / measured tokens-per-second x 1.5 + 60 s, clamped to [60, MaxSeconds].
     UEASSISTEDITOR_API float RequestTimeout(int32 MaxTokens, double TokensPerSecond, float MaxSeconds);
 }

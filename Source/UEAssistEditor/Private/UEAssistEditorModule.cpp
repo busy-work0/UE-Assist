@@ -9,6 +9,7 @@
 #include "Framework/Docking/TabManager.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "Integration/UEAssistToolsetBridge.h"
+#include "Media/LocalImageGenerator.h"
 #include "Media/OnlineMediaJobProvider.h"
 #include "Misc/App.h"
 #include "Misc/CoreDelegates.h"
@@ -38,6 +39,9 @@ void FUEAssistEditorModule::StartupModule()
     Services.Tools = MakeShared<FUEAssistToolRegistry>();
     Services.Orchestrator = MakeShared<FAgentOrchestrator>();
     Services.Orchestrator->Initialize(Services.Providers.ToSharedRef(), Services.Tools, Services.OnlineMedia);
+    Services.LocalImage = MakeShared<FLocalImageGenerator>();
+    Services.LocalImage->Initialize(Services.LocalServer, Services.Governor);
+    Services.Orchestrator->SetLocalImageGenerator(Services.LocalImage);
 
     FUEAssistRunLogger::Append(TEXT("UE Assist plugin startup."));
     FUEAssistCapabilityStats::Get().Load();
@@ -119,6 +123,10 @@ void FUEAssistEditorModule::ShutdownModule()
     {
         Services.OnlineMedia->Cancel();
     }
+    if (Services.LocalImage.IsValid())
+    {
+        Services.LocalImage->Shutdown();
+    }
     if (Services.Providers.IsValid())
     {
         Services.Providers->Shutdown();
@@ -168,6 +176,10 @@ void FUEAssistEditorModule::OnPreBeginPIE(bool)
         return;
     }
     Services.Governor->SetPlayInEditorActive(true);
+    if (Services.LocalImage.IsValid() && Services.LocalImage->IsBusy() && Services.Orchestrator.IsValid())
+    {
+        Services.Orchestrator->Cancel(TEXT("Interrompu : Play In Editor a besoin de la VRAM."));
+    }
 
     if (!GetDefault<UUEAssistSettings>()->bUnloadModelDuringPIE || !Services.LocalServer->IsActive())
     {

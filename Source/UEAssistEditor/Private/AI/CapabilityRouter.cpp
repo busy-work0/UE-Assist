@@ -4,6 +4,7 @@
 #include "AI/UEAssistPython.h"
 #include "AI/ProviderRegistry.h"
 #include "UEAssistSettings.h"
+#include "Media/LocalImageGenerator.h"
 #include "Media/OnlineMediaJobProvider.h"
 #include "Runtime/UEAssistCapabilityStats.h"
 #include "Runtime/UEAssistOnlineSession.h"
@@ -138,11 +139,12 @@ FString FCapabilityRouter::CapabilityId(const FUEAssistRouteDecision& Decision)
     switch (Decision.Kind)
     {
     case EUEAssistRouteKind::OnlineMedia: return Decision.MediaProviderId;
+    case EUEAssistRouteKind::LocalImage: return TEXT("local-image");
     default: return Decision.Engine == EUEAssistEngine::Online ? Decision.ProviderId : TEXT("local");
     }
 }
 
-FUEAssistRouteDecision FCapabilityRouter::Resolve(const FUEAssistTaskSpec& Spec, const FProviderRegistry& Providers, const FOnlineMediaJobProvider* OnlineMedia) const
+FUEAssistRouteDecision FCapabilityRouter::Resolve(const FUEAssistTaskSpec& Spec, const FProviderRegistry& Providers, const FOnlineMediaJobProvider* OnlineMedia, const FLocalImageGenerator* LocalImage) const
 {
     FUEAssistRouteDecision Decision;
     Decision.TaskClass = Classify(Spec.Prompt, Spec.bPlanOnly);
@@ -158,9 +160,26 @@ FUEAssistRouteDecision FCapabilityRouter::Resolve(const FUEAssistTaskSpec& Spec,
             : (Spec.WorkType == EUEAssistWorkType::Model3D ? Settings->Online3DProviderId : Settings->OnlineImageProviderId);
     }
     const FString OnlineLLMId = FProviderRegistry::GetOnlineLLMProviderId();
+    // Images can be generated on this PC (stable-diffusion.cpp); Auto prefers it when it is set up.
+    FString LocalImageWhy;
+    const bool bLocalImageReady = LocalImage && LocalImage->IsConfigured(LocalImageWhy);
+    if (Spec.WorkType == EUEAssistWorkType::Image && (Spec.Engine == EUEAssistEngine::Local || (Spec.Engine == EUEAssistEngine::Auto && bLocalImageReady)))
+    {
+        Decision.MediaKind = UEAssist::MediaKind::Image;
+        Decision.Engine = EUEAssistEngine::Local;
+        if (!bLocalImageReady)
+        {
+            Decision.Reason = LocalImageWhy.IsEmpty() ? TEXT("Génération d'images locale indisponible.") : LocalImageWhy;
+            return Decision;
+        }
+        Decision.Kind = EUEAssistRouteKind::LocalImage;
+        Decision.ProviderId = TEXT("local-image");
+        Decision.Reason = TEXT("Image générée sur ce PC (stable-diffusion.cpp), puis importée en texture.");
+        return Decision;
+    }
     if (bMedia && Spec.Engine == EUEAssistEngine::Local)
     {
-        Decision.Reason = TEXT("Images, vidéos et modèles 3D sont générés par un fournisseur en ligne : choisis le moteur « En ligne » (Seedance, Meshy ou un fichier de fournisseur JSON).");
+        Decision.Reason = TEXT("Les vidéos et modèles 3D sont générés par un fournisseur en ligne : choisis le moteur « En ligne » (Seedance, Meshy ou un fichier de fournisseur JSON).");
         return Decision;
     }
     // Media have no local generator: Auto means online for them.

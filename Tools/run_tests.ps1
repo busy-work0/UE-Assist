@@ -1,8 +1,9 @@
 ﻿# UE Assist - automation tests from the command line.
 #   .\run_tests.ps1 -Project <x.uproject>                      unit tests + mock providers (no model, no network)
-#   .\run_tests.ps1 -Project <x.uproject> -Model <model.gguf>  + real local model tests (plan, text, Python correction loop)
+#   .\run_tests.ps1 -Project <x.uproject> -Model <model.gguf>  + real local model tests (plan, text, chat memory, vision, Python loop)
 #                                        with the llama.cpp shipped in the plugin (CUDA or Vulkan, chosen automatically);
 #                                        -LlamaServer <llama-server.exe> tests another build instead
+#   .\run_tests.ps1 -Project <x.uproject> -ImageModel <sd.gguf>     + local image generation (stable-diffusion.cpp)
 # Logs go to <Project>\Saved\UE_ASSIST\tests\*.log.
 param(
     [string]$Engine = "C:\Program Files\Epic Games\UE_5.8\Engine",
@@ -10,6 +11,8 @@ param(
     [Parameter(Mandatory = $true)][string]$Project,
     [string]$LlamaServer = "",
     [string]$Model = "",
+    # Image model (.safetensors / .gguf) for the local image test; needs Tools/Get-StableDiffusionCpp.ps1 first.
+    [string]$ImageModel = "",
     [int]$MockPort = 8765
 )
 
@@ -37,6 +40,7 @@ $env:UE_ASSIST_TEST_LLAMA_SERVER = $null
 $env:UE_ASSIST_TEST_GGUF = $null
 $env:UE_ASSIST_TEST_MOCK_URL = $null
 $env:UE_ASSIST_TEST_CPP_LOOP = $null
+$env:UE_ASSIST_TEST_IMAGE_MODEL = $null
 $failures = Invoke-Tests "UEAssist" "unit"
 
 # Online and media paths against the local mock (loopback, fake key).
@@ -56,9 +60,15 @@ try {
 if ($Model) {
     $env:UE_ASSIST_TEST_LLAMA_SERVER = $LlamaServer
     $env:UE_ASSIST_TEST_GGUF = $Model
-    $failures += Invoke-Tests "UEAssist.Gguf.RealFile+UEAssist.Integration.LocalServer+UEAssist.Integration.PythonLoop" "model"
+    $failures += Invoke-Tests "UEAssist.Gguf.RealFile+UEAssist.Integration.LocalServer+UEAssist.Integration.LocalChatVision+UEAssist.Integration.PythonLoop" "model"
     $env:UE_ASSIST_TEST_LLAMA_SERVER = $null
     $env:UE_ASSIST_TEST_GGUF = $null
+}
+
+if ($ImageModel) {
+    $env:UE_ASSIST_TEST_IMAGE_MODEL = $ImageModel
+    $failures += Invoke-Tests "UEAssist.Integration.LocalImage" "image"
+    $env:UE_ASSIST_TEST_IMAGE_MODEL = $null
 }
 
 Write-Host ("Échecs au total : {0}" -f $failures)

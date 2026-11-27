@@ -75,6 +75,9 @@ public:
     UPROPERTY(EditAnywhere, Config, Category="Local", meta=(ClampMin="0.0", ClampMax="8.0", DisplayName="Marge VRAM réservée à Unreal (Go)"))
     float UnrealVramMarginGB = 1.5f;
 
+    UPROPERTY(EditAnywhere, Config, Category="Local", meta=(DisplayName="Prévenir avant de charger un modèle lent", ToolTip="Si le modèle ne tient pas en mémoire rapide (lecture depuis le disque, ou moins de 2 tokens/s estimés), le plugin affiche l'estimation de vitesse et demande s'il faut continuer. Il ne refuse jamais de lui-même : le modèle est réparti entre GPU, RAM et disque."))
+    bool bConfirmSlowModelLoad = true;
+
     UPROPERTY(EditAnywhere, Config, Category="Local", meta=(DisplayName="Décharger le modèle pendant Play In Editor"))
     bool bUnloadModelDuringPIE = true;
 
@@ -105,6 +108,18 @@ public:
 
     UPROPERTY(EditAnywhere, Config, Category="Local|Avancé", meta=(DisplayName="Autoriser le raisonnement (thinking) du modèle local", ToolTip="Les modèles qui « réfléchissent » (Qwen3.x, DeepSeek-R1...) sont bien plus lents sur un petit GPU et peuvent épuiser leur budget avant de répondre. Désactivé : réponse directe."))
     bool bLocalModelThinking = false;
+
+    UPROPERTY(EditAnywhere, Config, Category="Local|Vision", meta=(DisplayName="Lire les images avec le modèle local", ToolTip="Charge le projecteur vision (fichier mmproj*.gguf) à côté du modèle quand il existe : le modèle peut alors lire les images jointes. Coûte un peu de VRAM."))
+    bool bEnableVision = true;
+
+    UPROPERTY(EditAnywhere, Config, Category="Local|Vision", meta=(FilePathFilter="gguf", DisplayName="Projecteur vision (mmproj, optionnel)", ToolTip="Vide : cherché automatiquement dans le dossier du modèle (mmproj*.gguf du même nom de modèle)."))
+    FFilePath VisionProjectorPath;
+
+    UPROPERTY(EditAnywhere, Config, Category="Chat", meta=(ClampMin="0", ClampMax="2000000", DisplayName="Taille max de l'historique envoyé (caractères)", ToolTip="0 = automatique : environ 40 % du contexte du modèle local, beaucoup plus en ligne. Les échanges les plus anciens sont retirés en premier."))
+    int32 ChatHistoryMaxChars = 0;
+
+    UPROPERTY(EditAnywhere, Config, Category="Équipe", meta=(DisplayName="Escalade automatique en ligne", ToolTip="Quand le modèle local échoue après toutes ses corrections (plan, script, code), la même demande est relancée avec le moteur en ligne, si le projet l'autorise et qu'une clé est configurée."))
+    bool bAutoEscalateOnline = false;
 
     UPROPERTY(EditAnywhere, Config, Category="Équipe", meta=(DisplayName="Revue avant application", ToolTip="Un ou deux relecteurs critiquent le plan, le script ou le code avant que tu l'appliques. Ils n'écrivent jamais dans Unreal."))
     EUEAssistReviewMode ReviewMode = EUEAssistReviewMode::None;
@@ -182,6 +197,54 @@ public:
     UPROPERTY(EditAnywhere, Config, Category="Média|En ligne", meta=(DisplayName="Fournisseur 3D en ligne"))
     FString Online3DProviderId;
 
+
+    UPROPERTY(EditAnywhere, Config, Category="Média|Image locale", meta=(FilePathFilter="exe", DisplayName="Exécutable sd-cli (optionnel)", ToolTip="Vide : stable-diffusion.cpp du plugin (ThirdParty/stable-diffusion.cpp, installé par Tools/Get-StableDiffusionCpp.ps1)."))
+    FFilePath LocalImageExePath;
+
+    UPROPERTY(EditAnywhere, Config, Category="Média|Image locale", meta=(FilePathFilter="Modèles image (*.safetensors;*.gguf;*.ckpt)|*.safetensors;*.gguf;*.ckpt", DisplayName="Modèle image (fichier complet)", ToolTip="Stable Diffusion 1.x/2.x, SDXL, SD-Turbo... en un seul fichier (.safetensors, .gguf, .ckpt). Pour Flux, SD3, Qwen-Image ou Z-Image, utilise plutôt les champs de la section Avancé."))
+    FFilePath ImageModelPath;
+
+    UPROPERTY(EditAnywhere, Config, Category="Média|Image locale", meta=(ClampMin="64", ClampMax="2048", DisplayName="Largeur (px)", ToolTip="512 pour SD 1.x, 1024 pour SDXL et Flux. Multiple de 64."))
+    int32 ImageWidth = 512;
+
+    UPROPERTY(EditAnywhere, Config, Category="Média|Image locale", meta=(ClampMin="64", ClampMax="2048", DisplayName="Hauteur (px)"))
+    int32 ImageHeight = 512;
+
+    UPROPERTY(EditAnywhere, Config, Category="Média|Image locale", meta=(ClampMin="1", ClampMax="150", DisplayName="Étapes", ToolTip="20 à 30 pour SD/SDXL ; 1 à 4 pour les modèles Turbo/Lightning/Schnell."))
+    int32 ImageSteps = 20;
+
+    UPROPERTY(EditAnywhere, Config, Category="Média|Image locale", meta=(ClampMin="0.0", ClampMax="30.0", DisplayName="CFG scale", ToolTip="7 pour SD/SDXL ; 1 pour les modèles Turbo et Flux."))
+    float ImageCfgScale = 7.0f;
+
+    UPROPERTY(EditAnywhere, Config, Category="Média|Image locale", meta=(DisplayName="Prompt négatif", ToolTip="Ce qu'il faut éviter (ex. : flou, texte, filigrane). Ignoré par les modèles sans CFG."))
+    FString ImageNegativePrompt;
+
+    UPROPERTY(EditAnywhere, Config, Category="Média|Image locale", meta=(DisplayName="Libérer la VRAM du modèle de texte", ToolTip="Décharge le modèle local de texte avant de générer une image (il se recharge à la demande suivante). Conseillé sous 12 Go de VRAM."))
+    bool bFreeVramForImages = true;
+
+    UPROPERTY(EditAnywhere, Config, Category="Média|Image locale", meta=(DisplayName="Poids en RAM (petite VRAM)", ToolTip="Option --offload-to-cpu : les poids restent en RAM et passent sur le GPU au besoin. Plus lent, mais tient sur 4 Go de VRAM."))
+    bool bImageOffloadToCpu = false;
+
+    UPROPERTY(EditAnywhere, Config, Category="Média|Image locale|Avancé", meta=(FilePathFilter="Modèles (*.safetensors;*.gguf)|*.safetensors;*.gguf", DisplayName="Modèle de diffusion séparé", ToolTip="Flux, SD3.5, Qwen-Image, Z-Image : le modèle de diffusion seul (--diffusion-model), avec le VAE et les encodeurs de texte ci-dessous."))
+    FFilePath ImageDiffusionModelPath;
+
+    UPROPERTY(EditAnywhere, Config, Category="Média|Image locale|Avancé", meta=(FilePathFilter="Modèles (*.safetensors;*.gguf)|*.safetensors;*.gguf", DisplayName="VAE"))
+    FFilePath ImageVaePath;
+
+    UPROPERTY(EditAnywhere, Config, Category="Média|Image locale|Avancé", meta=(FilePathFilter="Modèles (*.safetensors;*.gguf)|*.safetensors;*.gguf", DisplayName="Encodeur CLIP-L"))
+    FFilePath ImageClipLPath;
+
+    UPROPERTY(EditAnywhere, Config, Category="Média|Image locale|Avancé", meta=(FilePathFilter="Modèles (*.safetensors;*.gguf)|*.safetensors;*.gguf", DisplayName="Encodeur T5-XXL"))
+    FFilePath ImageT5Path;
+
+    UPROPERTY(EditAnywhere, Config, Category="Média|Image locale|Avancé", meta=(FilePathFilter="Modèles (*.safetensors;*.gguf)|*.safetensors;*.gguf", DisplayName="Encodeur LLM (Qwen-Image, Flux 2, Z-Image)", ToolTip="Option --llm de stable-diffusion.cpp."))
+    FFilePath ImageLlmPath;
+
+    UPROPERTY(EditAnywhere, Config, Category="Média|Image locale|Avancé", meta=(DisplayName="Méthode d'échantillonnage", ToolTip="Vide = défaut du modèle. Ex. : euler, euler_a, dpm++2m, lcm."))
+    FString ImageSamplingMethod;
+
+    UPROPERTY(EditAnywhere, Config, Category="Média|Image locale|Avancé", meta=(ClampMin="30", ClampMax="7200", DisplayName="Délai max d'une image (s)"))
+    float ImageTimeoutSeconds = 1800.0f;
 
     UPROPERTY(EditAnywhere, Config, Category="Média|Import 3D", meta=(DisplayName="Collision simple (boîte)"))
     bool bImport3DCollision = true;

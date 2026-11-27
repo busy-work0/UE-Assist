@@ -242,6 +242,7 @@ namespace UEAssist::Gguf
 
         Info.Architecture = Strings.FindRef(TEXT("general.architecture"));
         Info.Name = Strings.FindRef(TEXT("general.name"));
+        Info.SizeLabel = Strings.FindRef(TEXT("general.size_label"));
         const FString Arch = Info.Architecture;
         auto GetInt = [&Ints, &Arch](const TCHAR* Suffix) -> int32
         {
@@ -257,6 +258,7 @@ namespace UEAssist::Gguf
         Info.KeyLength = GetInt(TEXT("attention.key_length"));
         Info.ValueLength = GetInt(TEXT("attention.value_length"));
         Info.ExpertCount = GetInt(TEXT("expert_count"));
+        Info.ExpertUsedCount = GetInt(TEXT("expert_used_count"));
 
         if (Info.HeadCountKv <= 0)
         {

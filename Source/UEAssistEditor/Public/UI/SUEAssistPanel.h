@@ -71,10 +71,19 @@ private:
     FReply OnKeysClicked();
     FReply OnWizardClicked();
     FReply OnBrowseModelClicked();
+    FReply OnAttachClicked();
+    FReply OnClearAttachmentsClicked();
+    FReply OnNewConversationClicked();
+    FReply OnPauseClicked();
     FReply OnOpenSettings(FName Section);
 
     void RunPrompt(bool bPlanOnly);
     void ShowTask(const FString& TaskId);
+    // Chat view: every exchange of the conversation, oldest first.
+    void ShowConversation(const FString& InConversationId, const FString& FocusId);
+    FString DescribeAttachments() const;
+    // Advice for the selected local model and work (small model for plans/code, image without vision).
+    FString ModelAdvice() const;
     void HandleResult(const FUEAssistTaskResult& Result);
     void ApplyToolPlan(const FUEAssistActionPlan& Plan, const FString& Label);
 
@@ -117,6 +126,13 @@ private:
     FDelegateHandle StatusHandle;
     FDelegateHandle FinishedHandle;
     FDelegateHandle QueueHandle;
+
+    // Files joined to the next message.
+    TArray<FString> PendingAttachments;
+    // Current chat conversation (Texte / Code); empty until the first message.
+    FString ConversationId;
+    // Parameter count (billions) per model path, read once.
+    mutable TMap<FString, double> ModelBillions;
 
     FString OutputBuffer;
     bool bOutputDirty = false;

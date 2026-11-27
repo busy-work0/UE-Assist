@@ -5,7 +5,8 @@
 enum class EUEAssistGpuClient : uint8
 {
     None,
-    LocalLLM
+    LocalLLM,
+    LocalImage
 };
 
 /**

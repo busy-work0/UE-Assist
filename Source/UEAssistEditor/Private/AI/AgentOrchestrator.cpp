@@ -3,12 +3,14 @@
 #include "AI/UEAssistBuild.h"
 #include "AI/UEAssistPython.h"
 #include "AI/ProviderRegistry.h"
+#include "Core/UEAssistAttachments.h"
 #include "Core/UEAssistDiagnostics.h"
 #include "Core/UEAssistJson.h"
 #include "Editor.h"
 #include "UEAssistSettings.h"
 #include "FileHelpers.h"
 #include "HAL/PlatformProcess.h"
+#include "Media/LocalImageGenerator.h"
 #include "Media/UEAssistMediaImporter.h"
 #include "Media/OnlineMediaJobProvider.h"
 #include "Misc/App.h"
@@ -21,6 +23,7 @@
 #include "Runtime/UEAssistOnlineSession.h"
 #include "Runtime/UEAssistProjectMemory.h"
 #include "Runtime/UEAssistRunLogger.h"
+#include "Core/UEAssistTuning.h"
 
 #define LOCTEXT_NAMESPACE "UEAssistOrchestrator"
 
@@ -172,8 +175,31 @@ bool FAgentOrchestrator::IsUsingLocalModel() const
     return bRunning && (Run.Route.Kind == EUEAssistRouteKind::LocalTeam || Run.Route.ProviderId.StartsWith(TEXT("local-")) || GenerationProvider().StartsWith(TEXT("local-")));
 }
 
+void FAgentOrchestrator::SetPaused(bool bPaused)
+{
+    if (bUserPaused == bPaused)
+    {
+        return;
+    }
+    bUserPaused = bPaused;
+    FUEAssistRunLogger::Append(bPaused ? TEXT("File mise en pause par l'utilisateur.") : TEXT("File reprise par l'utilisateur."));
+    OnQueueChanged.Broadcast();
+    if (!bPaused)
+    {
+        SchedulePump();
+    }
+}
+
 bool FAgentOrchestrator::IsQueuePaused(FString* OutReason) const
 {
+    if (bUserPaused)
+    {
+        if (OutReason)
+        {
+            *OutReason = TEXT("File en pause (bouton PAUSE) : la tâche en cours se termine, les suivantes attendent REPRENDRE.");
+        }
+        return true;
+    }
     for (const FUEAssistTaskRecord& Record : Store.GetAll())
     {
         const bool bPendingProposal = Record.Status == EUEAssistTaskStatus::AwaitingApproval
@@ -202,7 +228,7 @@ int32 FAgentOrchestrator::CountQueued() const
 
 FUEAssistRouteDecision FAgentOrchestrator::PreviewRoute(const FUEAssistTaskSpec& Spec) const
 {
-    return Router.Resolve(Spec, *Providers, OnlineMedia.Get());
+    return Router.Resolve(Spec, *Providers, OnlineMedia.Get(), LocalImage.Get());
 }
 
 FUEAssistTaskSpec FAgentOrchestrator::SpecFromRecord(const FUEAssistTaskRecord& Record) const
@@ -213,7 +239,120 @@ FUEAssistTaskSpec FAgentOrchestrator::SpecFromRecord(const FUEAssistTaskRecord& 
     Spec.WorkType = Record.WorkType;
     Spec.Route = Record.Route;
     Spec.bPlanOnly = Record.bPlanOnly;
+    Spec.ConversationId = Record.ConversationId;
+    Spec.Attachments = Record.Attachments;
     return Spec;
+}
+
+TArray<FString> FAgentOrchestrator::GetConversationTasks(const FString& ConversationId) const
+{
+    TArray<FString> Ids;
+    if (ConversationId.IsEmpty())
+    {
+        return Ids;
+    }
+    for (const FUEAssistTaskRecord& Record : Store.GetAll())
+    {
+        if (Record.ConversationId == ConversationId)
+        {
+            Ids.Add(Record.Id);
+        }
+    }
+    return Ids;
+}
+
+TArray<FUEAssistTurn> FAgentOrchestrator::BuildHistory(int32 PromptChars) const
+{
+    TArray<FUEAssistTurn> History;
+    if (Run.Spec.ConversationId.IsEmpty())
+    {
+        return History;
+    }
+    for (const FUEAssistTaskRecord& Record : Store.GetAll())
+    {
+        if (Record.ConversationId != Run.Spec.ConversationId || Record.Id == Run.TaskId || Record.Status != EUEAssistTaskStatus::Done || Record.Answer.IsEmpty())
+        {
+            continue;
+        }
+        FUEAssistTurn Turn;
+        Turn.User = Record.Prompt;
+        Turn.Assistant = Record.Answer;
+        for (const FString& Path : Record.Attachments)
+        {
+            FUEAssistAttachment Attachment;
+            FString Error;
+            if (UEAssist::Attachments::Load(Path, Attachment, Error))
+            {
+                Turn.Attachments.Add(MoveTemp(Attachment));
+            }
+            else
+            {
+                Turn.User += FString::Printf(TEXT("\n[Attached file no longer available: %s]"), *FPaths::GetCleanFilename(Path));
+            }
+        }
+        History.Add(MoveTemp(Turn));
+    }
+
+    // Budget: about 40 % of the local context (1.5 characters per context token at ~3.5 characters per token), leaving
+    // room for the system prompt and the answer; much more online. The oldest exchanges go first.
+    const UUEAssistSettings* Settings = GetDefault<UUEAssistSettings>();
+    int32 Budget = Settings->ChatHistoryMaxChars;
+    if (Budget <= 0)
+    {
+        if (Run.Route.Engine == EUEAssistEngine::Online)
+        {
+            Budget = 400000;
+        }
+        else
+        {
+            const int32 Context = Settings->ContextSizeOverride > 0 ? Settings->ContextSizeOverride : UEAssist::Tuning::ProfileContext(Settings->PerformanceProfile);
+            Budget = Context * 3 / 2;
+        }
+    }
+    const int32 Dropped = UEAssist::Attachments::TrimHistory(History, FMath::Max(0, Budget - PromptChars));
+    if (Dropped > 0)
+    {
+        FUEAssistRunLogger::Append(FString::Printf(TEXT("%s : %d échange(s) ancien(s) de la conversation non renvoyé(s) (taille du contexte)."), *Run.TaskId, Dropped));
+    }
+    return History;
+}
+
+void FAgentOrchestrator::AddTaskContext(FUEAssistRequest& Request, bool bWithHistory) const
+{
+    Request.Attachments = Run.Attachments;
+    if (bWithHistory)
+    {
+        int32 PromptChars = Request.Prompt.Len() + Request.SystemInstruction.Len();
+        for (const FUEAssistAttachment& Attachment : Request.Attachments)
+        {
+            PromptChars += Attachment.Kind == EUEAssistAttachmentKind::Text ? Attachment.Text.Len() : UEAssist::Attachments::ImageBudgetChars;
+        }
+        Request.History = BuildHistory(PromptChars);
+    }
+}
+
+bool FAgentOrchestrator::MaybeEscalateOnline(const FString& TaskId)
+{
+    const FUEAssistTaskRecord* Record = Store.Find(TaskId);
+    if (!Record || Record->Engine != EUEAssistEngine::Local || !GetDefault<UUEAssistSettings>()->bAutoEscalateOnline
+        || !FUEAssistOnlineSession::IsAllowedByProject() || !Providers.IsValid())
+    {
+        return false;
+    }
+    FString Why;
+    if (!Providers->IsReady(FProviderRegistry::GetOnlineLLMProviderId(), Why))
+    {
+        FUEAssistRunLogger::Append(FString::Printf(TEXT("%s : escalade en ligne impossible (%s)."), *TaskId, *Why));
+        return false;
+    }
+    const FString NewId = Relaunch(TaskId, EUEAssistEngine::Online);
+    FUEAssistRunLogger::Append(FString::Printf(TEXT("%s : échec en local, escalade automatique en ligne -> %s."), *TaskId, *NewId));
+    if (FUEAssistTaskRecord* Updated = Store.Find(TaskId))
+    {
+        Updated->ResultSummary += FString::Printf(TEXT(" Relancée automatiquement en ligne : %s."), *NewId);
+        Store.Save();
+    }
+    return !NewId.IsEmpty();
 }
 
 FUEAssistRequest FAgentOrchestrator::MakeRequest(const FString& Prompt, ERole Role) const
@@ -328,7 +467,11 @@ TSharedRef<FJsonObject> FAgentOrchestrator::MakeReviewSchema()
 
 FString FAgentOrchestrator::Submit(const FUEAssistTaskSpec& Spec, FUEAssistTaskCallback OnFinished, FUEAssistChunkCallback OnChunk, FUEAssistStatusCallback OnStatus)
 {
-    const FString Id = Store.Create(Spec.Prompt, Spec.Engine, Spec.WorkType, Spec.Route, Spec.bPlanOnly).Id;
+    FUEAssistTaskRecord& Created = Store.Create(Spec.Prompt, Spec.Engine, Spec.WorkType, Spec.Route, Spec.bPlanOnly);
+    Created.ConversationId = Spec.ConversationId;
+    Created.Attachments = Spec.Attachments;
+    const FString Id = Created.Id;
+    Store.Save();
     if (OnFinished || OnChunk || OnStatus)
     {
         Callbacks.Add(Id, FTaskCallbacks{ MoveTemp(OnFinished), MoveTemp(OnChunk), MoveTemp(OnStatus) });
@@ -406,6 +549,25 @@ void FAgentOrchestrator::StartTask(const FString& TaskId)
         return;
     }
 
+    for (const FString& Path : Run.Spec.Attachments)
+    {
+        FUEAssistAttachment Attachment;
+        FString Error;
+        if (!UEAssist::Attachments::Load(Path, Attachment, Error))
+        {
+            FUEAssistTaskResult Result;
+            Result.TaskId = TaskId;
+            Result.Route = Run.Route;
+            Result.Status = EUEAssistTaskStatus::Failed;
+            Result.Response.Error = Error;
+            CompleteTask(TaskId, Result.Status, Error, false, false);
+            Broadcast(Result);
+            SchedulePump();
+            return;
+        }
+        Run.Attachments.Add(MoveTemp(Attachment));
+    }
+
     bRunning = true;
     Record->ProviderId = FCapabilityRouter::CapabilityId(Run.Route);
     Record->bCorrectionPending = false;
@@ -470,6 +632,7 @@ void FAgentOrchestrator::StartTask(const FString& TaskId)
         Generate(Run.Id);
         break;
     case EUEAssistRouteKind::OnlineMedia:
+    case EUEAssistRouteKind::LocalImage:
         RunMedia(Run.Id);
         break;
     default:
@@ -557,8 +720,10 @@ void FAgentOrchestrator::RunText(uint64 RunId)
     const bool bCoder = Run.Route.ProviderId == TEXT("local-coder") || Run.Route.TaskClass == EUEAssistTaskClass::Code || Run.Route.TaskClass == EUEAssistTaskClass::Debug;
     const ERole Role = Run.Spec.bPlanOnly ? ERole::PlanOnly : (bCoder ? ERole::Coder : ERole::Director);
     SetStatus(RunId, TEXT("Génération en cours..."));
+    FUEAssistRequest Request = MakeRequest(Run.Spec.Prompt, Role);
+    AddTaskContext(Request, Run.Spec.WorkType == EUEAssistWorkType::TextCode);
     TWeakPtr<FAgentOrchestrator> WeakThis = AsShared();
-    RunProvider(RunId, Run.Route.ProviderId, MakeRequest(Run.Spec.Prompt, Role), true, [WeakThis, RunId](const FUEAssistResponse& Response)
+    RunProvider(RunId, Run.Route.ProviderId, Request, true, [WeakThis, RunId](const FUEAssistResponse& Response)
     {
         if (const TSharedPtr<FAgentOrchestrator> Self = WeakThis.Pin())
         {
@@ -576,6 +741,7 @@ void FAgentOrchestrator::RunLocalTeam(uint64 RunId)
 
     FUEAssistRequest PlanRequest = MakeRequest(Run.Spec.Prompt, ERole::PlanOnly);
     PlanRequest.MaxOutputTokens = 1600;
+    AddTaskContext(PlanRequest, true);
 
     TWeakPtr<FAgentOrchestrator> WeakThis = AsShared();
     RunProvider(RunId, TEXT("local-director"), PlanRequest, true, [WeakThis, RunId](const FUEAssistResponse& PlanResponse)
@@ -595,7 +761,8 @@ void FAgentOrchestrator::RunLocalTeam(uint64 RunId)
 
         Self->SetStatus(RunId, TEXT("Équipe locale : implémentation..."));
         Self->Emit(RunId, TEXT("\n\n[ÉQUIPE LOCALE] Codeur :\n"));
-        const FUEAssistRequest CodeRequest = Self->MakeRequest(TEXT("ORIGINAL REQUEST:\n") + Self->Run.Spec.Prompt + TEXT("\n\nAUTHORITY PLAN:\n") + PlanResponse.Text, ERole::TeamCoder);
+        FUEAssistRequest CodeRequest = Self->MakeRequest(TEXT("ORIGINAL REQUEST:\n") + Self->Run.Spec.Prompt + TEXT("\n\nAUTHORITY PLAN:\n") + PlanResponse.Text, ERole::TeamCoder);
+        Self->AddTaskContext(CodeRequest, false);
         Self->RunProvider(RunId, TEXT("local-coder"), CodeRequest, true, [WeakThis, RunId](const FUEAssistResponse& CodeResponse)
         {
             if (const TSharedPtr<FAgentOrchestrator> Inner = WeakThis.Pin())
@@ -652,6 +819,12 @@ void FAgentOrchestrator::RunMedia(uint64 RunId)
         Self->FinishRun(RunId, MoveTemp(Result), bDone ? EUEAssistTaskStatus::Done : EUEAssistTaskStatus::Failed);
     };
 
+    if (Run.Route.Kind == EUEAssistRouteKind::LocalImage && LocalImage.IsValid())
+    {
+        SetStatus(RunId, TEXT("Image locale..."));
+        LocalImage->GenerateAsync(Prompt, Seed, OnStatus, OnDone);
+        return;
+    }
     SetStatus(RunId, TEXT("Génération média..."));
     OnlineMedia->GenerateAsync(Run.Route.MediaProviderId, Prompt, Seed, OnStatus, OnDone);
 }
@@ -739,6 +912,7 @@ void FAgentOrchestrator::Generate(uint64 RunId)
         : (Run.Kind == EUEAssistProposalKind::PythonScript ? ERole::Python : ERole::Code);
     FUEAssistRequest Request = MakeRequest(BuildGenerationPrompt(), Role);
     Request.ResponseSchema = Run.Kind == EUEAssistProposalKind::ActionPlan ? Tools->BuildPlanSchema() : MakeSchema(Run.Kind);
+    AddTaskContext(Request, false);
 
     const FUEAssistTaskRecord* Record = Store.Find(Run.TaskId);
     const int32 Attempt = Record ? Record->Attempts + 1 : 1;
@@ -1399,6 +1573,7 @@ void FAgentOrchestrator::HandleExecutionFailure(const FString& TaskId, const FSt
     // Bounded loop: the user decides instead of the model retrying forever.
     CompleteTask(TaskId, EUEAssistTaskStatus::NeedsUserDecision, FString::Printf(TEXT("Échec après %d tentative(s). Dernière erreur :\n%s\n\nOptions : relancer avec le moteur en ligne, reformuler la demande%s."),
         Record->Attempts, *Tail(Error, 1500), bCode ? TEXT(" ou restaurer les fichiers") : TEXT("")), true);
+    MaybeEscalateOnline(TaskId);
 }
 
 void FAgentOrchestrator::CompleteTask(const FString& TaskId, EUEAssistTaskStatus Status, const FString& Detail, bool bRecordCapability, bool bBroadcast)
@@ -1483,6 +1658,15 @@ void FAgentOrchestrator::FinishRun(uint64 RunId, FUEAssistTaskResult&& Result, E
 
     const FString TaskId = Run.TaskId;
     const bool bMeasured = Run.Kind != EUEAssistProposalKind::None || Result.bHasMedia;
+    const bool bEscalate = Status == EUEAssistTaskStatus::Failed && Run.Kind != EUEAssistProposalKind::None && !Result.Response.bCancelled;
+    if (Status == EUEAssistTaskStatus::Done && Run.Spec.WorkType == EUEAssistWorkType::TextCode && !Result.bHasMedia)
+    {
+        if (FUEAssistTaskRecord* Record = Store.Find(TaskId))
+        {
+            // The next turns of the conversation send this answer back to the model.
+            Record->Answer = Result.Response.Text.Left(60000);
+        }
+    }
     bRunning = false;
     if (Status == EUEAssistTaskStatus::AwaitingApproval)
     {
@@ -1503,6 +1687,10 @@ void FAgentOrchestrator::FinishRun(uint64 RunId, FUEAssistTaskResult&& Result, E
         CompleteTask(TaskId, Status, Detail, bMeasured && Status != EUEAssistTaskStatus::Cancelled, false);
     }
     Broadcast(Result);
+    if (bEscalate)
+    {
+        MaybeEscalateOnline(TaskId);
+    }
     SchedulePump();
 }
 
@@ -1528,6 +1716,7 @@ void FAgentOrchestrator::Cancel(const FString& Reason)
     const uint64 RunId = Run.Id;
     Providers->CancelAll();
     if (OnlineMedia.IsValid()) { OnlineMedia->Cancel(); }
+    if (LocalImage.IsValid()) { LocalImage->Cancel(); }
 
     // Providers report their own cancellation; this only guarantees the panel never stays busy.
     if (bRunning && !CancelWatchdog.IsValid())

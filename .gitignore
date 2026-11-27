@@ -16,3 +16,6 @@ ThirdParty/llama.cpp/win64-*/
 *.user
 __pycache__/
 *.pyc
+
+# stable-diffusion.cpp builds: downloaded by Tools/Get-StableDiffusionCpp.ps1
+ThirdParty/stable-diffusion.cpp/win64-*/

@@ -1,5 +1,6 @@
 #include "AI/UEAssistLlamaBuilds.h"
 
+#include "HAL/FileManager.h"
 #include "Interfaces/IPluginManager.h"
 #include "Misc/Paths.h"
 
@@ -95,5 +96,82 @@ namespace UEAssist::LlamaBuilds
             }
         }
         return Best;
+    }
+
+    bool IsProjectorFile(const FString& Path)
+    {
+        return FPaths::GetCleanFilename(Path).Contains(TEXT("mmproj"), ESearchCase::IgnoreCase) && FPaths::GetExtension(Path).Equals(TEXT("gguf"), ESearchCase::IgnoreCase);
+    }
+
+    namespace
+    {
+        FString NormalizeName(const FString& Path)
+        {
+            FString Name = FPaths::GetBaseFilename(Path).ToLower().Replace(TEXT("mmproj"), TEXT(""));
+            FString Out;
+            for (const TCHAR C : Name)
+            {
+                if (FChar::IsAlnum(C))
+                {
+                    Out.AppendChar(C);
+                }
+            }
+            return Out;
+        }
+
+        int32 CommonPrefix(const FString& A, const FString& B)
+        {
+            int32 Count = 0;
+            while (Count < A.Len() && Count < B.Len() && A[Count] == B[Count])
+            {
+                ++Count;
+            }
+            return Count;
+        }
+    }
+
+    FString PickProjector(const FString& ModelPath, const TArray<FString>& Projectors)
+    {
+        const FString Model = NormalizeName(ModelPath);
+        FString Best;
+        int32 BestScore = -1;
+        TArray<FString> Sorted = Projectors;
+        Sorted.Sort();
+        for (const FString& Projector : Sorted)
+        {
+            const int32 Score = CommonPrefix(Model, NormalizeName(Projector));
+            if (Score > BestScore)
+            {
+                BestScore = Score;
+                Best = Projector;
+            }
+        }
+        // Several projectors and none shares the beginning of the model name: none is assumed to fit.
+        return Sorted.Num() > 1 && BestScore < 3 ? FString() : Best;
+    }
+
+    FString FindProjector(const FString& ModelPath, const FString& ExplicitPath)
+    {
+        const FString Explicit = ExplicitPath.TrimStartAndEnd();
+        if (!Explicit.IsEmpty())
+        {
+            return FPaths::FileExists(Explicit) ? FPaths::ConvertRelativePathToFull(Explicit) : FString();
+        }
+        if (ModelPath.IsEmpty() || IsProjectorFile(ModelPath))
+        {
+            return FString();
+        }
+        TArray<FString> Files;
+        const FString Dir = FPaths::GetPath(ModelPath);
+        IFileManager::Get().FindFiles(Files, *FPaths::Combine(Dir, TEXT("*.gguf")), true, false);
+        TArray<FString> Projectors;
+        for (const FString& File : Files)
+        {
+            if (IsProjectorFile(File))
+            {
+                Projectors.Add(FPaths::ConvertRelativePathToFull(FPaths::Combine(Dir, File)));
+            }
+        }
+        return PickProjector(ModelPath, Projectors);
     }
 }
