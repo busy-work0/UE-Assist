@@ -67,6 +67,7 @@ namespace
         case EUEAssistWorkType::Image: return TEXT("image");
         case EUEAssistWorkType::Video: return TEXT("vidéo");
         case EUEAssistWorkType::Model3D: return TEXT("3d");
+        case EUEAssistWorkType::Agent: return TEXT("agent");
         default: return TEXT("texte");
         }
     }
@@ -314,7 +315,7 @@ TSharedRef<SWidget> SUEAssistPanel::BuildTaskView()
             ]
             + SHorizontalBox::Slot().AutoWidth().Padding(6, 0, 0, 0)
             [
-                SNew(SBox).Visibility_Lambda([this]() { return IsTextWork() ? EVisibility::Visible : EVisibility::Collapsed; })
+                SNew(SBox).Visibility_Lambda([this]() { return IsChatWork() ? EVisibility::Visible : EVisibility::Collapsed; })
                 [
                     MakeButton(LOCTEXT("NewChat", "Nouvelle conversation"), LOCTEXT("NewChatTip", "Repart de zéro : le modèle oublie les échanges précédents (ils restent dans l'Historique)."),
                         FOnClicked::CreateSP(this, &SUEAssistPanel::OnNewConversationClicked))
@@ -625,6 +626,7 @@ void SUEAssistPanel::BuildOptions()
     }
     WorkOptions = {
         MakeOption(LOCTEXT("WorkText", "Texte / Code"), static_cast<int32>(EUEAssistWorkType::TextCode)),
+        MakeOption(LOCTEXT("WorkAgent", "Agent (outils)"), static_cast<int32>(EUEAssistWorkType::Agent)),
         MakeOption(LOCTEXT("WorkActions", "Actions Unreal"), static_cast<int32>(EUEAssistWorkType::UnrealActions)),
         MakeOption(LOCTEXT("WorkPython", "Script Python"), static_cast<int32>(EUEAssistWorkType::PythonScript)),
         MakeOption(LOCTEXT("WorkCpp", "Code C++"), static_cast<int32>(EUEAssistWorkType::CppCode)),
@@ -716,6 +718,11 @@ bool SUEAssistPanel::IsTextWork() const
     return !SelectedWork.IsValid() || SelectedWork->Value == static_cast<int32>(EUEAssistWorkType::TextCode);
 }
 
+bool SUEAssistPanel::IsChatWork() const
+{
+    return IsTextWork() || (SelectedWork.IsValid() && SelectedWork->Value == static_cast<int32>(EUEAssistWorkType::Agent));
+}
+
 bool SUEAssistPanel::IsBusy() const
 {
     return Orchestrator.IsValid() && Orchestrator->IsBusy();
@@ -740,7 +747,7 @@ FUEAssistTaskSpec SUEAssistPanel::MakeSpec(bool bPlanOnly) const
     Spec.Route = SelectedRoute.IsValid() ? static_cast<EUEAssistRoute>(SelectedRoute->Value) : EUEAssistRoute::Auto;
     Spec.bPlanOnly = bPlanOnly;
     Spec.Attachments = PendingAttachments;
-    if (Spec.WorkType == EUEAssistWorkType::TextCode && !bPlanOnly)
+    if ((Spec.WorkType == EUEAssistWorkType::TextCode || Spec.WorkType == EUEAssistWorkType::Agent) && !bPlanOnly)
     {
         Spec.ConversationId = ConversationId;
     }
@@ -772,7 +779,7 @@ void SUEAssistPanel::RunPrompt(bool bPlanOnly)
         return;
     }
     // Texte / Code is a chat: each message continues the current conversation.
-    const bool bChat = Spec.WorkType == EUEAssistWorkType::TextCode && !bPlanOnly;
+    const bool bChat = (Spec.WorkType == EUEAssistWorkType::TextCode || Spec.WorkType == EUEAssistWorkType::Agent) && !bPlanOnly;
     const bool bContinues = bChat && !ConversationId.IsEmpty() && Orchestrator->GetConversationTasks(ConversationId).Num() > 0;
     if (bChat && ConversationId.IsEmpty())
     {
@@ -1421,7 +1428,7 @@ FString SUEAssistPanel::ModelAdvice() const
     const FString Model = Settings->GetMainModel();
     TArray<FString> Advice;
     const EUEAssistWorkType Work = SelectedWork.IsValid() ? static_cast<EUEAssistWorkType>(SelectedWork->Value) : EUEAssistWorkType::TextCode;
-    const bool bStructured = Work == EUEAssistWorkType::UnrealActions || Work == EUEAssistWorkType::PythonScript || Work == EUEAssistWorkType::CppCode;
+    const bool bStructured = Work == EUEAssistWorkType::UnrealActions || Work == EUEAssistWorkType::PythonScript || Work == EUEAssistWorkType::CppCode || Work == EUEAssistWorkType::Agent;
     if (bStructured && !Model.IsEmpty())
     {
         double* Cached = ModelBillions.Find(Model);

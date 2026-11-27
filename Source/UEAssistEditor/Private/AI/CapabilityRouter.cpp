@@ -255,6 +255,10 @@ FUEAssistRouteDecision FCapabilityRouter::Resolve(const FUEAssistTaskSpec& Spec,
         PickLLM(TEXT("local-coder"), EUEAssistRouteKind::ActionPlan, TEXT("Plan d'actions Unreal (outils typés, aperçu puis application)."));
         return Decision;
 
+    case EUEAssistWorkType::Agent:
+        PickLLM(TEXT("local-coder"), EUEAssistRouteKind::Agent, TEXT("Agent : le modèle lit le niveau, les assets et les fichiers, puis agit avec les outils ; chaque écriture suit les règles du projet."));
+        return Decision;
+
     case EUEAssistWorkType::PythonScript:
         if (!Rules->bAllowPythonScripts)
         {

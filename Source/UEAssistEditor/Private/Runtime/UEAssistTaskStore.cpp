@@ -84,7 +84,7 @@ bool FUEAssistTaskRecord::FromJson(const TSharedPtr<FJsonObject>& Json, FUEAssis
     Out.Engine = EnumFromIndex(Number, EUEAssistEngine::Auto);
     Number = 0;
     Json->TryGetNumberField(TEXT("work_type"), Number);
-    Out.WorkType = EnumFromIndex(Number, EUEAssistWorkType::Model3D);
+    Out.WorkType = EnumFromIndex(Number, EUEAssistWorkType::Agent);
     Number = 0;
     Json->TryGetNumberField(TEXT("route"), Number);
     Out.Route = EnumFromIndex(Number, EUEAssistRoute::LocalTeam);

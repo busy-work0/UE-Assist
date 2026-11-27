@@ -6,7 +6,7 @@ Plugin **Editor** pour Unreal Engine 5.8 : un assistant IA qui pilote l'éditeur
 
 An **Editor** plugin for Unreal Engine 5.8: an AI assistant that drives the editor from a single panel. Chat with memory and attachments, **local** models by default (text, code, vision, images), optional **online** providers.
 
-> Pré-alpha / pre-alpha (0.6.0) · Windows x64 · Unreal Engine 5.8 · [MIT](LICENSE)
+> Pré-alpha / pre-alpha (0.7.0) · Windows x64 · Unreal Engine 5.8 · [MIT](LICENSE)
 
 ---
 
@@ -16,6 +16,7 @@ An **Editor** plugin for Unreal Engine 5.8: an AI assistant that drives the edit
 
 - **Chat avec mémoire** : en `Texte / Code`, la conversation continue d'un message à l'autre (le modèle se souvient des échanges précédents). Bouton `Nouvelle conversation` pour repartir de zéro ; l'Historique rouvre une ancienne conversation.
 - **Pièces jointes** : images, PDF, documents texte et fichiers de code, envoyés comme références avec le message (et avec les plans, scripts et code).
+- **Mode agent** : en `Agent (outils)`, le modèle lit le niveau, les acteurs, les assets et les fichiers du projet, puis agit lui-même avec les outils de l'éditeur (propriétés comme dans le panneau Details, transformations, outils de niveau, Python, console), étape par étape. Chaque écriture suit les règles du projet.
 - **Local par défaut** : modèles GGUF servis par `llama-server` (llama.cpp), réglés automatiquement selon le PC. Les modèles **vision** lisent les images jointes (projecteur `mmproj` chargé tout seul). Aucune requête ne quitte la machine tant que le projet ne l'autorise pas.
 - **Images générées en local** avec stable-diffusion.cpp (Stable Diffusion 1.x/2.x, SDXL, SD-Turbo, SD3.5, Flux, Qwen-Image, Z-Image...), importées en textures.
 - **En ligne si tu le choisis** : Anthropic (Claude), tout fournisseur compatible OpenAI, et des services d'image, de vidéo ou de 3D décrits en JSON (exemples fournis : Seedance, Meshy).
@@ -61,7 +62,7 @@ Pour utiliser le plugin dans plusieurs projets sans le recopier, le placer dans 
 | Élément | Rôle |
 |---|---|
 | **Moteur** | `Local`, `En ligne` (bloqué tant que le projet ne l'autorise pas), `Auto (scores)` si activé |
-| **Type** | `Texte / Code` (chat), `Actions Unreal`, `Script Python`, `Code C++`, `Image`, `Vidéo`, `Modèle 3D` |
+| **Type** | `Texte / Code` (chat), `Agent (outils)`, `Actions Unreal`, `Script Python`, `Code C++`, `Image`, `Vidéo`, `Modèle 3D` |
 | **Rôle** (local, texte) | `Auto`, `Planificateur`, `Codeur`, `Équipe locale` (plan puis code, même modèle) |
 | **Modèle / Profil** | modèle GGUF actif (`[vision]` s'il a un projecteur ; `Parcourir...` pour un fichier n'importe où) ; profil `Rapide`, `Équilibré` ou `Qualité` |
 | `Joindre...` / `Retirer` | pièces jointes du prochain message |
@@ -80,6 +81,26 @@ Pour utiliser le plugin dans plusieurs projets sans le recopier, le placer dans 
 - **Images** (`.png .jpg .webp .gif`, 8 Mo max) : lues par un modèle vision local (voir ci-dessous) ou en ligne (Claude, modèles OpenAI vision).
 - **PDF** (20 Mo max) : lus en ligne par Anthropic et l'API officielle d'OpenAI. En local, exporte-les d'abord en `.txt` ou `.md`.
 - Le panneau prévient quand une image est jointe à un modèle local qui ne sait pas la lire.
+
+### Mode agent
+
+En `Agent (outils)`, la demande devient un objectif : le modèle choisit un outil, voit le résultat, puis continue jusqu'à la réponse finale (15 étapes max, réglage *Agent*). Le déroulé s'affiche dans la sortie : `[n] réflexion -> appel <- résultat`.
+
+| Outils | Effet | Contrôle |
+|---|---|---|
+| `get_level_info`, `list_actors`, `get_actor`, `list_assets`, `list_files`, `read_file` | lire le niveau, les acteurs (propriétés et composants avec leurs valeurs), les assets, les fichiers du projet | lecture seule ; pas de `Saved`, `Intermediate`, `Binaries`, ni de chemin hors du projet |
+| `set_property` | change une propriété éditable d'un acteur ou d'un composant (`LightComponent.Intensity`, `Root.RelativeScale3D`...), au format texte d'Unreal | racines autorisées, confirmation selon les règles, Ctrl+Z |
+| `transform_actor`, `delete_actor` | déplacer / tourner / mettre à l'échelle, supprimer | idem ; suppression toujours confirmée et soumise à la règle « suppressions » |
+| outils de niveau (`place_grid`, `setup_lighting`...) | les outils typés des plans d'actions | validation et confirmation des plans |
+| `run_python` | tout ce que l'API Python de l'éditeur permet (assets, matériaux, géométrie procédurale...) | règle « scripts Python », script affiché, toujours confirmé s'il contient un motif risqué |
+| `console_command` | commandes console (`stat`, `r.*`...) | toujours confirmé ; `quit`, `open`, enchaînements... interdits |
+
+Le moteur de l'agent est conçu pour rester fiable avec un modèle local :
+- chaque réponse est un JSON **contraint par un schéma** (une variante par outil, arguments fermés) : le modèle ne peut ni inventer un outil ni oublier un argument ;
+- la mémoire de travail tient dans le contexte : les réflexions et appels sont gardés en entier, les résultats se partagent le reste par **remplissage (water-filling) avec un poids λ^âge** (λ = 0,7), les plus récents gardant le plus de détails ;
+- un appel identique à un précédent (similarité de Jaccard ≥ 0,9 sur ses arguments normalisés) n'est pas relancé ; trois échecs ou répétitions de suite, ou la dernière étape, forcent la réponse finale.
+
+Avec un petit modèle local, l'agent se trompe plus souvent d'outil : un modèle de 14B ou plus, ou le moteur en ligne, donne de bien meilleurs résultats.
 
 ### Modèles compatibles
 
@@ -171,7 +192,7 @@ Ces outils sont enregistrés dans le Toolset Registry sous le nom `UEAssist`. To
 
 ```
 Tools\run_tests.ps1 -Project <x.uproject>                          # unitaires + fournisseurs simulés (sans modèle ni réseau)
-Tools\run_tests.ps1 -Project <x.uproject> -Model <modèle.gguf>     # + vrai modèle local : plan, texte, chat avec mémoire, vision, boucle Python
+Tools\run_tests.ps1 -Project <x.uproject> -Model <modèle.gguf>     # + vrai modèle local : plan, texte, chat avec mémoire, vision, agent, boucle Python
 Tools\run_tests.ps1 -Project <x.uproject> -ImageModel <sd.gguf>    # + génération d'image locale importée en texture
 Tools\run_cpp_loop_test.ps1 -Project <x.uproject> -Model ...       # boucle C++ par compilation hors éditeur
 Tools\run_live_coding_test.ps1 -Project <x.uproject> -Model ...    # boucle C++ par Live Coding
@@ -209,6 +230,7 @@ Piste expérimentale : le « cerveau » dans un service Python externe, Unreal n
 
 - **Chat with memory**: in `Texte / Code` (text/code), the conversation goes on from one message to the next (the model remembers earlier exchanges). `Nouvelle conversation` starts over; the History tab reopens an old conversation.
 - **Attachments**: images, PDF, text documents and code files, sent as references with the message (and with plans, scripts and code).
+- **Agent mode**: in `Agent (outils)`, the model reads the level, actors, assets and project files, then acts by itself with the editor tools (properties as in the Details panel, transforms, level tools, Python, console), step by step. Every write follows the project rules.
 - **Local by default**: GGUF models served by `llama-server` (llama.cpp), tuned automatically for the PC. **Vision** models read attached images (their `mmproj` projector is loaded automatically). No request leaves the machine unless the project allows it.
 - **Images generated locally** with stable-diffusion.cpp (Stable Diffusion 1.x/2.x, SDXL, SD-Turbo, SD3.5, Flux, Qwen-Image, Z-Image...), imported as textures.
 - **Online when you choose it**: Anthropic (Claude), any OpenAI-compatible provider, and image, video or 3D services described in JSON (examples included: Seedance, Meshy).
@@ -256,7 +278,7 @@ To use the plugin in several projects without copying it, put it in `Engine/Plug
 | Item | Purpose |
 |---|---|
 | **Moteur** (engine) | `Local`, `En ligne` (online, blocked until the project allows it), `Auto (scores)` when enabled |
-| **Type** | text/code (chat), Unreal actions, Python script, C++ code, image, video, 3D model |
+| **Type** | text/code (chat), agent (tools), Unreal actions, Python script, C++ code, image, video, 3D model |
 | **Rôle** (local, text) | auto, planner, coder, local team (plan then code, same model) |
 | **Modèle / Profil** | active GGUF model (`[vision]` when it has a projector; `Parcourir...` to browse anywhere); `Rapide` / `Équilibré` / `Qualité` profile |
 | `Joindre...` / `Retirer` | attachments of the next message |
@@ -275,6 +297,26 @@ To use the plugin in several projects without copying it, put it in `Engine/Plug
 - **Images** (`.png .jpg .webp .gif`, 8 MB max): read by a local vision model (see below) or online (Claude, OpenAI vision models).
 - **PDF** (20 MB max): read online by Anthropic and the official OpenAI API. Locally, export them to `.txt` or `.md` first.
 - The panel warns when an image is joined for a local model that cannot read it.
+
+### Agent mode
+
+In `Agent (outils)`, the request becomes a goal: the model picks a tool, sees the result, and goes on until its final answer (15 steps max, *Agent* setting). The run is shown in the output: `[n] thought -> call <- result`.
+
+| Tools | Effect | Control |
+|---|---|---|
+| `get_level_info`, `list_actors`, `get_actor`, `list_assets`, `list_files`, `read_file` | read the level, actors (properties and components with their values), assets, project files | read-only; no `Saved`, `Intermediate`, `Binaries`, nor paths outside the project |
+| `set_property` | sets an editable property of an actor or component (`LightComponent.Intensity`, `Root.RelativeScale3D`...) in Unreal text format | allowed roots, confirmation per the rules, Ctrl+Z |
+| `transform_actor`, `delete_actor` | move / rotate / scale, delete | same; deletion always confirmed and subject to the deletion rule |
+| level tools (`place_grid`, `setup_lighting`...) | the typed tools of action plans | plan validation and confirmation |
+| `run_python` | anything the editor Python API allows (assets, materials, procedural geometry...) | Python rule, script shown, always confirmed when it has a risky pattern |
+| `console_command` | console commands (`stat`, `r.*`...) | always confirmed; `quit`, `open`, chaining... forbidden |
+
+The agent engine is built to stay reliable with a local model:
+- each answer is JSON **constrained by a schema** (one variant per tool, closed arguments): the model cannot invent a tool or drop an argument;
+- the working memory fits the context: thoughts and calls are kept whole, results share the rest by **water-filling with weights λ^age** (λ = 0.7), the newest keeping the most detail;
+- a call identical to an earlier one (Jaccard similarity ≥ 0.9 on its normalized arguments) is not run again; three failures or repeats in a row, or the last step, force the final answer.
+
+With a small local model the agent picks the wrong tool more often: a 14B+ model, or the online engine, gives much better results.
 
 ### Compatible models
 
@@ -366,7 +408,7 @@ These tools are registered in the Toolset Registry as `UEAssist`. Every write re
 
 ```
 Tools\run_tests.ps1 -Project <x.uproject>                          # unit tests + mock providers (no model, no network)
-Tools\run_tests.ps1 -Project <x.uproject> -Model <model.gguf>      # + real local model: plan, text, chat memory, vision, Python loop
+Tools\run_tests.ps1 -Project <x.uproject> -Model <model.gguf>      # + real local model: plan, text, chat memory, vision, agent, Python loop
 Tools\run_tests.ps1 -Project <x.uproject> -ImageModel <sd.gguf>    # + local image generation imported as a texture
 Tools\run_cpp_loop_test.ps1 -Project <x.uproject> -Model ...       # C++ loop through an out-of-editor build
 Tools\run_live_coding_test.ps1 -Project <x.uproject> -Model ...    # C++ loop through Live Coding

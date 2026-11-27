@@ -118,6 +118,9 @@ public:
     UPROPERTY(EditAnywhere, Config, Category="Chat", meta=(ClampMin="0", ClampMax="2000000", DisplayName="Taille max de l'historique envoyé (caractères)", ToolTip="0 = automatique : environ 40 % du contexte du modèle local, beaucoup plus en ligne. Les échanges les plus anciens sont retirés en premier."))
     int32 ChatHistoryMaxChars = 0;
 
+    UPROPERTY(EditAnywhere, Config, Category="Agent", meta=(ClampMin="2", ClampMax="60", DisplayName="Étapes max par tâche", ToolTip="Nombre maximal d'appels d'outils de l'agent pour une demande ; la dernière étape est toujours la réponse finale."))
+    int32 AgentMaxSteps = 15;
+
     UPROPERTY(EditAnywhere, Config, Category="Équipe", meta=(DisplayName="Escalade automatique en ligne", ToolTip="Quand le modèle local échoue après toutes ses corrections (plan, script, code), la même demande est relancée avec le moteur en ligne, si le projet l'autorise et qu'une clé est configurée."))
     bool bAutoEscalateOnline = false;
 

@@ -53,6 +53,8 @@ private:
     FUEAssistTaskSpec MakeSpec(bool bPlanOnly) const;
     bool IsLocalEngine() const;
     bool IsTextWork() const;
+    // Texte / Code and Agent keep a conversation.
+    bool IsChatWork() const;
     bool IsBusy() const;
     bool FocusAwaitsApproval() const;
 

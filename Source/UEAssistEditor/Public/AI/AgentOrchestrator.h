@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "AI/CapabilityRouter.h"
+#include "AI/UEAssistAgent.h"
 #include "AI/UEAssistProposal.h"
 #include "Containers/Ticker.h"
 #include "Runtime/UEAssistTaskStore.h"
@@ -10,6 +11,7 @@
 class FProviderRegistry;
 class FOnlineMediaJobProvider;
 class FLocalImageGenerator;
+class FUEAssistAgentTools;
 
 struct FUEAssistTaskResult
 {
@@ -102,7 +104,8 @@ private:
         Actions,
         Python,
         Code,
-        Reviewer
+        Reviewer,
+        Agent
     };
 
     struct FTaskCallbacks
@@ -141,6 +144,11 @@ private:
         FUEAssistResponse LastResponse;
         // Files joined to the task, read when it starts.
         TArray<FUEAssistAttachment> Attachments;
+        // Agent mode: tools, steps done, consecutive errors or repeats, and whether the next step must answer.
+        TSharedPtr<FUEAssistAgentTools> AgentTools;
+        TArray<FUEAssistAgentStep> AgentSteps;
+        int32 AgentStrikes = 0;
+        bool bAgentFinalOnly = false;
     };
 
     FUEAssistRequest MakeRequest(const FString& Prompt, ERole Role) const;
@@ -159,6 +167,8 @@ private:
     void RunText(uint64 RunId);
     void RunLocalTeam(uint64 RunId);
     void RunMedia(uint64 RunId);
+    void RunAgentStep(uint64 RunId);
+    void OnAgentResponse(uint64 RunId, const FUEAssistResponse& Response);
 
     // Proposal pipeline: generate -> parse/validate (bounded retries) -> optional review -> present.
     void Generate(uint64 RunId);

@@ -967,6 +967,8 @@ bool FUEAssistMockProvidersTest::RunTest(const FString& Parameters)
         { TEXT("Anthropic conversation 1"), EUEAssistEngine::Online, EUEAssistWorkType::TextCode, EUEAssistOnlineLLM::Anthropic, EUEAssistTaskStatus::Done, TEXT("mock Anthropic"), TEXT("chat-mock") },
         { TEXT("Anthropic conversation 2 + image"), EUEAssistEngine::Online, EUEAssistWorkType::TextCode, EUEAssistOnlineLLM::Anthropic, EUEAssistTaskStatus::Done, TEXT("Suite (3 messages) image reçue"), TEXT("chat-mock"), true },
         { TEXT("OpenAI image jointe"), EUEAssistEngine::Online, EUEAssistWorkType::TextCode, EUEAssistOnlineLLM::OpenAICompatible, EUEAssistTaskStatus::Done, TEXT("mock OpenAI. image reçue"), TEXT(""), true },
+        { TEXT("Anthropic agent (outil puis réponse)"), EUEAssistEngine::Online, EUEAssistWorkType::Agent, EUEAssistOnlineLLM::Anthropic, EUEAssistTaskStatus::Done, TEXT("agent mock") },
+        { TEXT("OpenAI agent (outil puis réponse)"), EUEAssistEngine::Online, EUEAssistWorkType::Agent, EUEAssistOnlineLLM::OpenAICompatible, EUEAssistTaskStatus::Done, TEXT("agent mock") },
         { TEXT("Anthropic plan structuré"), EUEAssistEngine::Online, EUEAssistWorkType::UnrealActions, EUEAssistOnlineLLM::Anthropic, EUEAssistTaskStatus::AwaitingApproval, TEXT("create_floor") },
         { TEXT("OpenAI texte"), EUEAssistEngine::Online, EUEAssistWorkType::TextCode, EUEAssistOnlineLLM::OpenAICompatible, EUEAssistTaskStatus::Done, TEXT("mock OpenAI") },
         { TEXT("OpenAI plan structuré"), EUEAssistEngine::Online, EUEAssistWorkType::UnrealActions, EUEAssistOnlineLLM::OpenAICompatible, EUEAssistTaskStatus::AwaitingApproval, TEXT("setup_lighting") },

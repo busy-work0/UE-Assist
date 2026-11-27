@@ -168,7 +168,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"type": "error", "error": {"type": "authentication_error", "message": "bad key"}}, 401)
             if not body.get("stream") or not body.get("model") or not body.get("messages"):
                 return self.send_json({"type": "error", "error": {"type": "invalid_request_error", "message": "stream, model and messages required"}}, 400)
-            text = json.dumps(PLAN) if "output_config" in body else describe_chat(body["messages"], "Bonjour depuis le mock Anthropic.")
+            schema = body.get("output_config", {}).get("format", {}).get("schema")
+            text = agent_reply(schema, body["messages"]) or (json.dumps(PLAN) if "output_config" in body else describe_chat(body["messages"], "Bonjour depuis le mock Anthropic."))
             self.start_sse()
             self.sse("message_start", {"type": "message_start", "message": {"id": "msg_mock", "type": "message", "role": "assistant", "model": body["model"],
                                                                             "content": [], "stop_reason": None, "usage": {"input_tokens": 42, "output_tokens": 1}}})
@@ -183,7 +184,8 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/v1/chat/completions":
             if not self.bearer_ok():
                 return self.send_json({"error": {"message": "bad key"}}, 401)
-            text = json.dumps(PLAN) if "response_format" in body else describe_chat(body.get("messages", []), "Bonjour depuis le mock OpenAI.")
+            schema = body.get("response_format", {}).get("json_schema", {}).get("schema")
+            text = agent_reply(schema, body.get("messages", [])) or (json.dumps(PLAN) if "response_format" in body else describe_chat(body.get("messages", []), "Bonjour depuis le mock OpenAI."))
             self.start_sse()
             self.sse(None, {"id": "chat_mock", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}}]})
             for piece in self.pieces(text):
@@ -217,6 +219,21 @@ class Handler(BaseHTTPRequestHandler):
                 JOBS[job_id] = {"polls": 0}
             return self.send_json({"id": job_id})
         return self.send_json({"error": "not found"}, 404)
+
+
+def agent_reply(schema, messages):
+    """Agent step for an agent schema (properties "thought" and "action"), None otherwise: the mock first reads the
+    level, then answers once an observation is in the prompt."""
+    if not isinstance(schema, dict) or "action" not in schema.get("properties", {}):
+        return None
+    last = messages[-1].get("content") if messages else ""
+    if isinstance(last, list):
+        last = " ".join(part.get("text", "") for part in last if isinstance(part, dict))
+    if "EARLIER STEPS" in (last or ""):
+        step = {"thought": "The level was read.", "action": {"tool": "final_answer", "args": {"answer": "Réponse de l'agent mock après lecture du niveau."}}}
+    else:
+        step = {"thought": "Read the level first.", "action": {"tool": "get_level_info", "args": {}}}
+    return json.dumps(step)
 
 
 def describe_chat(messages, base):

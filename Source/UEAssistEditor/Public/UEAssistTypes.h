@@ -30,7 +30,9 @@ enum class EUEAssistWorkType : uint8
     CppCode,
     Image,
     Video,
-    Model3D
+    Model3D,
+    // Chat where the model calls editor tools itself (read, inspect, change properties, scripts...).
+    Agent
 };
 
 enum class EUEAssistRoute : uint8
@@ -169,6 +171,7 @@ inline const TCHAR* LexToString(EUEAssistWorkType WorkType)
     case EUEAssistWorkType::Image: return TEXT("image");
     case EUEAssistWorkType::Video: return TEXT("video");
     case EUEAssistWorkType::Model3D: return TEXT("3d");
+    case EUEAssistWorkType::Agent: return TEXT("agent");
     default: return TEXT("text");
     }
 }

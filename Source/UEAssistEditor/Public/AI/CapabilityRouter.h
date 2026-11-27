@@ -28,7 +28,8 @@ enum class EUEAssistRouteKind : uint8
     PythonScript,
     CodeChange,
     OnlineMedia,
-    LocalImage
+    LocalImage,
+    Agent
 };
 
 struct FUEAssistRouteDecision

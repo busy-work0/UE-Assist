@@ -60,7 +60,7 @@ try {
 if ($Model) {
     $env:UE_ASSIST_TEST_LLAMA_SERVER = $LlamaServer
     $env:UE_ASSIST_TEST_GGUF = $Model
-    $failures += Invoke-Tests "UEAssist.Gguf.RealFile+UEAssist.Integration.LocalServer+UEAssist.Integration.LocalChatVision+UEAssist.Integration.PythonLoop" "model"
+    $failures += Invoke-Tests "UEAssist.Gguf.RealFile+UEAssist.Integration.LocalServer+UEAssist.Integration.LocalChatVision+UEAssist.Integration.LocalAgent+UEAssist.Integration.PythonLoop" "model"
     $env:UE_ASSIST_TEST_LLAMA_SERVER = $null
     $env:UE_ASSIST_TEST_GGUF = $null
 }

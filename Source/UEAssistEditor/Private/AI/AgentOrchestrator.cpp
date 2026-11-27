@@ -24,6 +24,7 @@
 #include "Runtime/UEAssistProjectMemory.h"
 #include "Runtime/UEAssistRunLogger.h"
 #include "Core/UEAssistTuning.h"
+#include "Tools/UEAssistAgentTools.h"
 
 #define LOCTEXT_NAMESPACE "UEAssistOrchestrator"
 
@@ -417,6 +418,11 @@ FUEAssistRequest FAgentOrchestrator::MakeRequest(const FString& Prompt, ERole Ro
             "Follow Unreal conventions: exported classes use the module API macro (<MODULE>_API), UCLASS/USTRUCT headers include \"<File>.generated.h\" last, include what you use.\n"
             "Keep changes minimal and keep existing public APIs. Write \"summary\" in the user's language: what changes and how to test it.");
         break;
+    case ERole::Agent:
+        Request.MaxOutputTokens = 3000;
+        Request.Temperature = 0.1f;
+        Instruction = Run.AgentTools.IsValid() ? UEAssist::Agent::BuildInstructions(Run.AgentTools->GetSpecs(), GetDefault<UUEAssistSettings>()->AgentMaxSteps) : FString();
+        break;
     case ERole::Reviewer:
         Request.MaxOutputTokens = 700;
         Request.Temperature = 0.0f;
@@ -635,6 +641,10 @@ void FAgentOrchestrator::StartTask(const FString& TaskId)
     case EUEAssistRouteKind::LocalImage:
         RunMedia(Run.Id);
         break;
+    case EUEAssistRouteKind::Agent:
+        Run.AgentTools = MakeShared<FUEAssistAgentTools>(Tools);
+        RunAgentStep(Run.Id);
+        break;
     default:
         RunText(Run.Id);
         break;
@@ -827,6 +837,129 @@ void FAgentOrchestrator::RunMedia(uint64 RunId)
     }
     SetStatus(RunId, TEXT("Génération média..."));
     OnlineMedia->GenerateAsync(Run.Route.MediaProviderId, Prompt, Seed, OnStatus, OnDone);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Agent
+
+void FAgentOrchestrator::RunAgentStep(uint64 RunId)
+{
+    if (!IsCurrent(RunId) || !Run.AgentTools.IsValid())
+    {
+        return;
+    }
+    const int32 MaxSteps = FMath::Max(2, GetDefault<UUEAssistSettings>()->AgentMaxSteps);
+    const int32 StepNumber = Run.AgentSteps.Num() + 1;
+    Run.bAgentFinalOnly = Run.bAgentFinalOnly || StepNumber >= MaxSteps;
+
+    // Same budget as the chat history: the transcript of the earlier steps shares it with the request.
+    const UUEAssistSettings* Settings = GetDefault<UUEAssistSettings>();
+    const int32 Context = Settings->ContextSizeOverride > 0 ? Settings->ContextSizeOverride : UEAssist::Tuning::ProfileContext(Settings->PerformanceProfile);
+    // Room left for the transcript: the context budget minus the instructions (tool catalog), the goal and ~2000
+    // characters kept for the answer. Each observation still gets a minimum share (see BuildTranscript).
+    const int32 Budget = Run.Route.Engine == EUEAssistEngine::Online ? 200000 : Context * 3 / 2;
+    const int32 Instructions = UEAssist::Agent::BuildInstructions(Run.AgentTools->GetSpecs(), MaxSteps).Len();
+    FString Prompt = TEXT("USER GOAL:\n") + Run.Spec.Prompt + TEXT("\n\n") + UEAssist::Agent::BuildTranscript(Run.AgentSteps, Budget - Instructions - Run.Spec.Prompt.Len() - 2000);
+    if (!Run.Feedback.IsEmpty())
+    {
+        Prompt += TEXT("YOUR LAST REPLY WAS INVALID: ") + Run.Feedback + TEXT("\n");
+    }
+    Prompt += Run.bAgentFinalOnly
+        ? TEXT("This is the last step: call final_answer now with what was done and what is left.")
+        : FString::Printf(TEXT("Step %d of at most %d: choose the next tool call."), StepNumber, MaxSteps);
+
+    FUEAssistRequest Request = MakeRequest(Prompt, ERole::Agent);
+    Request.ResponseSchema = UEAssist::Agent::BuildStepSchema(Run.AgentTools->GetSpecs(), Run.bAgentFinalOnly);
+    AddTaskContext(Request, true);
+    SetStatus(RunId, FString::Printf(TEXT("Agent : étape %d/%d..."), StepNumber, MaxSteps));
+
+    TWeakPtr<FAgentOrchestrator> WeakThis = AsShared();
+    RunProvider(RunId, Run.Route.ProviderId, Request, false, [WeakThis, RunId](const FUEAssistResponse& Response)
+    {
+        if (const TSharedPtr<FAgentOrchestrator> Self = WeakThis.Pin())
+        {
+            Self->OnAgentResponse(RunId, Response);
+        }
+    });
+}
+
+void FAgentOrchestrator::OnAgentResponse(uint64 RunId, const FUEAssistResponse& Response)
+{
+    if (!IsCurrent(RunId))
+    {
+        return;
+    }
+    Run.LastResponse = Response;
+    if (!Response.bSuccess)
+    {
+        FUEAssistTaskResult Result;
+        Result.Response = Response;
+        FinishRun(RunId, MoveTemp(Result), EUEAssistTaskStatus::Failed);
+        return;
+    }
+
+    FUEAssistAgentStep Step;
+    FString Error;
+    if (!UEAssist::Agent::ParseStep(Response.Text, Step, Error) || (Step.Tool != UEAssist::Agent::FinalTool && !Run.AgentTools->Find(Step.Tool)))
+    {
+        // Grammar-constrained output rarely fails; one corrected retry, then the task stops cleanly.
+        if (Run.FormatRetries++ < MaxFormatRetries)
+        {
+            Run.Feedback = Error.IsEmpty() ? FString::Printf(TEXT("unknown tool %s"), *Step.Tool) : Error;
+            RunAgentStep(RunId);
+            return;
+        }
+        FUEAssistTaskResult Result;
+        Result.Response = Response;
+        Result.Response.bSuccess = false;
+        Result.Response.Error = TEXT("Réponse de l'agent illisible : ") + Error;
+        FinishRun(RunId, MoveTemp(Result), EUEAssistTaskStatus::Failed);
+        return;
+    }
+    Run.Feedback.Reset();
+    Run.FormatRetries = 0;
+
+    if (Step.Tool == UEAssist::Agent::FinalTool)
+    {
+        FString Answer;
+        Step.Args->TryGetStringField(TEXT("answer"), Answer);
+        Emit(RunId, (Run.AgentSteps.Num() > 0 ? TEXT("\n") : TEXT("")) + Answer);
+        FUEAssistTaskResult Result;
+        Result.Response = Response;
+        Result.Response.Text = Answer;
+        FUEAssistRunLogger::Append(FString::Printf(TEXT("%s : agent terminé en %d étape(s)."), *Run.TaskId, Run.AgentSteps.Num() + 1));
+        FinishRun(RunId, MoveTemp(Result), EUEAssistTaskStatus::Done);
+        return;
+    }
+
+    const int32 Repeat = UEAssist::Agent::FindRepeat(Run.AgentSteps, Step.Tool, Step.Args);
+    if (Repeat != INDEX_NONE)
+    {
+        // Running the same call again cannot give new information: point back to the earlier result instead.
+        Step.bRepeat = true;
+        Step.bError = true;
+        Step.Observation = FString::Printf(TEXT("Same call as step %d, not run again. Its result: %s. Use it, try something else or call final_answer."),
+            Repeat + 1, *UEAssist::Agent::Fit(Run.AgentSteps[Repeat].Observation, 600));
+    }
+    else
+    {
+        SetStatus(RunId, FString::Printf(TEXT("Agent : %s..."), *Step.Tool));
+        Step.Observation = Run.AgentTools->Execute(Step.Tool, Step.Args, Step.bError);
+        FUEAssistRunLogger::Append(FString::Printf(TEXT("%s : agent %s -> %s"), *Run.TaskId, *UEAssist::Agent::DescribeCall(Step.Tool, Step.Args, 200), *Step.Observation.Left(200).Replace(TEXT("\n"), TEXT(" "))));
+    }
+    if (!IsCurrent(RunId))
+    {
+        // Cancelled while a confirmation dialog was open.
+        return;
+    }
+    Emit(RunId, FString::Printf(TEXT("[%d] %s\n  -> %s\n  <- %s%s\n"), Run.AgentSteps.Num() + 1, *Step.Thought.Left(300), *UEAssist::Agent::DescribeCall(Step.Tool, Step.Args, 200),
+        Step.bError ? TEXT("(échec) ") : TEXT(""), *UEAssist::Agent::Fit(Step.Observation, 400).Replace(TEXT("\n"), TEXT("\n     "))));
+
+    // Three failures or repeats in a row: the agent is stuck, the next step must answer.
+    Run.AgentStrikes = Step.bError ? Run.AgentStrikes + 1 : 0;
+    Run.bAgentFinalOnly = Run.bAgentFinalOnly || Run.AgentStrikes >= 3;
+    Run.AgentSteps.Add(MoveTemp(Step));
+    RunAgentStep(RunId);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1659,7 +1792,7 @@ void FAgentOrchestrator::FinishRun(uint64 RunId, FUEAssistTaskResult&& Result, E
     const FString TaskId = Run.TaskId;
     const bool bMeasured = Run.Kind != EUEAssistProposalKind::None || Result.bHasMedia;
     const bool bEscalate = Status == EUEAssistTaskStatus::Failed && Run.Kind != EUEAssistProposalKind::None && !Result.Response.bCancelled;
-    if (Status == EUEAssistTaskStatus::Done && Run.Spec.WorkType == EUEAssistWorkType::TextCode && !Result.bHasMedia)
+    if (Status == EUEAssistTaskStatus::Done && (Run.Spec.WorkType == EUEAssistWorkType::TextCode || Run.Spec.WorkType == EUEAssistWorkType::Agent) && !Result.bHasMedia)
     {
         if (FUEAssistTaskRecord* Record = Store.Find(TaskId))
         {
