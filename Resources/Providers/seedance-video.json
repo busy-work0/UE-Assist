@@ -1,0 +1,47 @@
+{
+  "id": "seedance-video",
+  "display_name": "Seedance (BytePlus ModelArk)",
+  "kind": "video",
+  "model": "dreamina-seedance-2-0-260128",
+  "base_url": "https://ark.ap-southeast.bytepluses.com/api/v3",
+  "api_key_env": "ARK_API_KEY",
+  "auth_header": "Authorization",
+  "auth_prefix": "Bearer ",
+  "cost_note": "facturé par BytePlus selon le modèle, la durée et la résolution (voir la grille ModelArk). Réglages de ce fichier : 5 s, 480p, sans audio.",
+  "license": "Conditions d'utilisation BytePlus ModelArk / Seedance (usage commercial à vérifier).",
+  "submit": {
+    "method": "POST",
+    "path": "/contents/generations/tasks",
+    "id_field": "id",
+    "body": {
+      "model": "dreamina-seedance-2-0-260128",
+      "content": [
+        { "type": "text", "text": "{{prompt}}" }
+      ],
+      "ratio": "16:9",
+      "duration": 5,
+      "resolution": "480p",
+      "generate_audio": false,
+      "watermark": false
+    }
+  },
+  "poll": {
+    "method": "GET",
+    "path": "/contents/generations/tasks/{{task_id}}",
+    "status_field": "status",
+    "done_values": ["succeeded"],
+    "failed_values": ["failed", "cancelled", "expired"],
+    "error_field": "error.message",
+    "interval_s": 5,
+    "timeout_s": 900
+  },
+  "cancel": {
+    "method": "DELETE",
+    "path": "/contents/generations/tasks/{{task_id}}"
+  },
+  "result": {
+    "url_field": "content.video_url",
+    "format": "mp4"
+  },
+  "import": "media_source"
+}

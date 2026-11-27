@@ -1,0 +1,11 @@
+{
+  "llama_server": "",
+  "model": "",
+  "llama_port": 8097,
+  "service_port": 8765,
+  "bridge_state": "",
+  "unreal_margin_mib": 1536,
+  "context": 4096,
+  "load_timeout_s": 420,
+  "request_timeout_s": 300
+}

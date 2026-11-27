@@ -1,0 +1,18 @@
+# Unreal build output
+Binaries/
+Intermediate/
+Saved/
+DerivedDataCache/
+
+# llama.cpp builds: downloaded by Tools/Get-LlamaCpp.ps1 (too large for git)
+ThirdParty/llama.cpp/win64-*/
+
+# IDE and tools
+.vs/
+.vscode/
+.idea/
+*.sln
+*.suo
+*.user
+__pycache__/
+*.pyc

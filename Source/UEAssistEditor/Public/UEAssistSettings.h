@@ -1,0 +1,259 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Engine/DeveloperSettings.h"
+#include "UEAssistSettings.generated.h"
+
+UENUM()
+enum class EUEAssistPerformanceProfile : uint8
+{
+    Fast UMETA(DisplayName="Rapide"),
+    Balanced UMETA(DisplayName="Équilibré"),
+    Quality UMETA(DisplayName="Qualité")
+};
+
+UENUM()
+enum class EUEAssistOnlineLLM : uint8
+{
+    Anthropic UMETA(DisplayName="Anthropic (Claude)"),
+    OpenAICompatible UMETA(DisplayName="Compatible OpenAI (OpenAI, OpenRouter, Mistral...)")
+};
+
+UENUM()
+enum class EUEAssistRulePreset : uint8
+{
+    Prudent UMETA(DisplayName="Prudent"),
+    Standard UMETA(DisplayName="Standard"),
+    Libre UMETA(DisplayName="Libre"),
+    Custom UMETA(DisplayName="Personnalisé")
+};
+
+UENUM()
+enum class EUEAssistReviewMode : uint8
+{
+    None UMETA(DisplayName="Aucune"),
+    Single UMETA(DisplayName="Un relecteur"),
+    Double UMETA(DisplayName="Double revue (deux relecteurs)")
+};
+
+/**
+ * Per-user settings: machine paths, hardware tuning and online accounts, saved in Saved/Config (not shared).
+ * Note: Unreal still reads a Config/DefaultEditorPerProjectUserSettings.ini shipped with a project as defaults, so a
+ * project you do not trust can preset these values (as it can run any code): check them in the settings.
+ */
+UCLASS(Config=EditorPerProjectUserSettings, meta=(DisplayName="UE Assist"))
+class UEASSISTEDITOR_API UUEAssistSettings : public UDeveloperSettings
+{
+    GENERATED_BODY()
+
+public:
+    UUEAssistSettings();
+
+    virtual FName GetCategoryName() const override { return TEXT("Plugins"); }
+    virtual FName GetSectionName() const override { return TEXT("UE Assist"); }
+
+    // Empty: the llama.cpp shipped with the plugin (ThirdParty/llama.cpp).
+    UPROPERTY(EditAnywhere, Config, Category="Local", meta=(FilePathFilter="exe", DisplayName="Exécutable llama-server (optionnel)", ToolTip="Vide : llama.cpp intégré au plugin (build CUDA pour une carte NVIDIA, Vulkan sinon, choisi automatiquement). Indique un autre llama-server.exe pour le remplacer ; s'il devient introuvable, le llama.cpp intégré reprend le relais."))
+    FFilePath LlamaServerPath;
+
+    UPROPERTY(EditAnywhere, Config, Category="Local", meta=(DisplayName="Dossier des modèles GGUF", ToolTip="Optionnel : dossier scanné pour la liste des modèles du panneau. Un modèle peut aussi être choisi n'importe où (bouton Parcourir... du panneau)."))
+    FDirectoryPath ModelsRootPath;
+
+    UPROPERTY(EditAnywhere, Config, Category="Local", meta=(FilePathFilter="gguf", DisplayName="Modèle principal (planificateur + codeur)", ToolTip="Fichier .gguf, n'importe où sur ce PC."))
+    FFilePath MainModelPath;
+
+    UPROPERTY(EditAnywhere, Config, Category="Local", meta=(FilePathFilter="gguf", DisplayName="Modèle codeur (optionnel)", ToolTip="Vide : le modèle principal joue les deux rôles, sans rechargement."))
+    FFilePath CoderModelPath;
+
+    // Models picked anywhere with "Parcourir...", listed in the panel (most recent first).
+    UPROPERTY(Config)
+    TArray<FString> RecentModelPaths;
+
+    UPROPERTY(EditAnywhere, Config, Category="Local", meta=(DisplayName="Profil de performance"))
+    EUEAssistPerformanceProfile PerformanceProfile = EUEAssistPerformanceProfile::Balanced;
+
+    UPROPERTY(EditAnywhere, Config, Category="Local", meta=(ClampMin="0.0", ClampMax="8.0", DisplayName="Marge VRAM réservée à Unreal (Go)"))
+    float UnrealVramMarginGB = 1.5f;
+
+    UPROPERTY(EditAnywhere, Config, Category="Local", meta=(DisplayName="Décharger le modèle pendant Play In Editor"))
+    bool bUnloadModelDuringPIE = true;
+
+    UPROPERTY(EditAnywhere, Config, Category="Local|Avancé", meta=(ClampMin="-1", ClampMax="999", DisplayName="Couches GPU", ToolTip="-1 = Auto (calculé), 0 = CPU seul, N = nombre de couches."))
+    int32 GpuLayersOverride = -1;
+
+    UPROPERTY(EditAnywhere, Config, Category="Local|Avancé", meta=(ClampMin="0", ClampMax="262144", DisplayName="Contexte (tokens)", ToolTip="0 = Auto selon le profil."))
+    int32 ContextSizeOverride = 0;
+
+    UPROPERTY(EditAnywhere, Config, Category="Local|Avancé", meta=(ClampMin="0", ClampMax="256", DisplayName="Threads CPU", ToolTip="0 = Auto (coeurs physiques - 2)."))
+    int32 ThreadsOverride = 0;
+
+    UPROPERTY(EditAnywhere, Config, Category="Local|Avancé", meta=(ClampMin="1024", ClampMax="65535", DisplayName="Port local", ToolTip="Le port suivant libre est utilisé si celui-ci est occupé."))
+    int32 ServerPort = 8089;
+
+    UPROPERTY(EditAnywhere, Config, Category="Local|Avancé", meta=(ClampMin="0.0", ClampMax="2.0", DisplayName="Température"))
+    float Temperature = 0.2f;
+
+    // Measured: 171 s for a 6 GB model with the editor open on a 16 GB RAM laptop.
+    UPROPERTY(EditAnywhere, Config, Category="Local|Avancé", meta=(ClampMin="15", ClampMax="1200", DisplayName="Délai max de chargement du modèle (s)"))
+    float ModelLoadTimeoutSeconds = 420.0f;
+
+    UPROPERTY(EditAnywhere, Config, Category="Local|Avancé", meta=(ClampMin="30", ClampMax="7200", DisplayName="Délai max d'une requête locale (s)"))
+    float LocalRequestTimeoutSeconds = 900.0f;
+
+    UPROPERTY(EditAnywhere, Config, Category="Local|Avancé", meta=(DisplayName="Garder llama-server actif après fermeture de l'éditeur", ToolTip="Le prochain lancement de l'éditeur réutilise le modèle déjà chargé."))
+    bool bKeepServerRunningAfterExit = false;
+
+    UPROPERTY(EditAnywhere, Config, Category="Local|Avancé", meta=(DisplayName="Autoriser le raisonnement (thinking) du modèle local", ToolTip="Les modèles qui « réfléchissent » (Qwen3.x, DeepSeek-R1...) sont bien plus lents sur un petit GPU et peuvent épuiser leur budget avant de répondre. Désactivé : réponse directe."))
+    bool bLocalModelThinking = false;
+
+    UPROPERTY(EditAnywhere, Config, Category="Équipe", meta=(DisplayName="Revue avant application", ToolTip="Un ou deux relecteurs critiquent le plan, le script ou le code avant que tu l'appliques. Ils n'écrivent jamais dans Unreal."))
+    EUEAssistReviewMode ReviewMode = EUEAssistReviewMode::None;
+
+    UPROPERTY(EditAnywhere, Config, Category="Équipe", meta=(DisplayName="Correction des erreurs de compilation par le modèle local", ToolTip="Stratégie « En ligne + debug local » : le modèle en ligne garde l'architecture, le modèle local corrige seulement les erreurs de compilation, dans un périmètre borné."))
+    bool bLocalDebugForOnline = false;
+
+    UPROPERTY(EditAnywhere, Config, Category="Équipe", meta=(DisplayName="Moteur Auto par scores mesurés", ToolTip="Ajoute le moteur « Auto » : local ou en ligne selon les taux de réussite mesurés sur tes tâches (Saved/UE_ASSIST/capabilities.json)."))
+    bool bCapabilityRouting = false;
+
+    UPROPERTY(EditAnywhere, Config, Category="Code", meta=(DisplayName="Cible de compilation", ToolTip="Vide : <Projet>Editor (détectée dans Source/*.Target.cs)."))
+    FString CppTargetName;
+
+    UPROPERTY(EditAnywhere, Config, Category="Code", meta=(DisplayName="Utiliser Live Coding si possible", ToolTip="Recompile les .cpp sans fermer l'éditeur. Sinon (ou pour les en-têtes), l'éditeur se ferme, compile et se rouvre en reprenant la tâche."))
+    bool bUseLiveCoding = true;
+
+    UPROPERTY(Config)
+    bool bFirstRunWizardDone = false;
+
+    UPROPERTY(EditAnywhere, Config, Category="En ligne", meta=(DisplayName="Fournisseur LLM en ligne"))
+    EUEAssistOnlineLLM OnlineLLM = EUEAssistOnlineLLM::Anthropic;
+
+    UPROPERTY(EditAnywhere, Config, Category="En ligne", meta=(ClampMin="1", ClampMax="1000", DisplayName="Requêtes en ligne max par session"))
+    int32 MaxOnlineRequestsPerSession = 30;
+
+    UPROPERTY(EditAnywhere, Config, Category="En ligne", meta=(ClampMin="30", ClampMax="3600", DisplayName="Délai max d'une requête en ligne (s)"))
+    float OnlineRequestTimeoutSeconds = 600.0f;
+
+    UPROPERTY(EditAnywhere, Config, Category="En ligne|Anthropic", meta=(DisplayName="Modèle"))
+    FString AnthropicModel;
+
+    UPROPERTY(EditAnywhere, Config, Category="En ligne|Anthropic", meta=(DisplayName="URL de base", ToolTip="https://api.anthropic.com (modifiable pour un proxy d'entreprise ou un serveur de test)."))
+    FString AnthropicBaseUrl;
+
+    UPROPERTY(EditAnywhere, Config, Category="En ligne|Anthropic", meta=(DisplayName="Nom de la clé API", ToolTip="Variable d'environnement ou entrée du coffre Windows (bouton Clés API du panneau)."))
+    FString AnthropicApiKeyName;
+
+    UPROPERTY(EditAnywhere, Config, Category="En ligne|Anthropic", meta=(ClampMin="1024", ClampMax="128000", DisplayName="Tokens de sortie max"))
+    int32 AnthropicMaxTokens = 32000;
+
+    UPROPERTY(EditAnywhere, Config, Category="En ligne|Anthropic", meta=(DisplayName="Repli automatique en cas de refus", ToolTip="Paramètre fallbacks=\"default\" : si le modèle refuse, l'API relance la requête sur le modèle de repli recommandé."))
+    bool bAnthropicServerSideFallback = true;
+
+    UPROPERTY(EditAnywhere, Config, Category="En ligne|Anthropic", meta=(ClampMin="0.0", DisplayName="Prix entrée ($ / million de tokens)"))
+    float AnthropicInputPricePerMTok = 4.0f;
+
+    UPROPERTY(EditAnywhere, Config, Category="En ligne|Anthropic", meta=(ClampMin="0.0", DisplayName="Prix sortie ($ / million de tokens)"))
+    float AnthropicOutputPricePerMTok = 20.0f;
+
+    UPROPERTY(EditAnywhere, Config, Category="En ligne|Compatible OpenAI", meta=(DisplayName="URL de base", ToolTip="Ex. https://api.openai.com/v1, https://openrouter.ai/api/v1, https://api.mistral.ai/v1"))
+    FString OpenAIBaseUrl;
+
+    UPROPERTY(EditAnywhere, Config, Category="En ligne|Compatible OpenAI", meta=(DisplayName="Modèle", ToolTip="Identifiant exact du modèle chez le fournisseur."))
+    FString OpenAIModel;
+
+    UPROPERTY(EditAnywhere, Config, Category="En ligne|Compatible OpenAI", meta=(DisplayName="Nom de la clé API"))
+    FString OpenAIApiKeyName;
+
+    UPROPERTY(EditAnywhere, Config, Category="En ligne|Compatible OpenAI", meta=(ClampMin="256", ClampMax="128000", DisplayName="Tokens de sortie max"))
+    int32 OpenAIMaxTokens = 16000;
+
+    UPROPERTY(EditAnywhere, Config, Category="En ligne|Compatible OpenAI", meta=(ClampMin="0.0", DisplayName="Prix entrée ($ / million de tokens)", ToolTip="0 = coût non calculé."))
+    float OpenAIInputPricePerMTok = 0.0f;
+
+    UPROPERTY(EditAnywhere, Config, Category="En ligne|Compatible OpenAI", meta=(ClampMin="0.0", DisplayName="Prix sortie ($ / million de tokens)"))
+    float OpenAIOutputPricePerMTok = 0.0f;
+
+
+    UPROPERTY(EditAnywhere, Config, Category="Média|En ligne", meta=(DisplayName="Fournisseur image en ligne", ToolTip="Identifiant d'un fichier de fournisseur (Resources/Providers ou UE_ASSIST/providers)."))
+    FString OnlineImageProviderId;
+
+    UPROPERTY(EditAnywhere, Config, Category="Média|En ligne", meta=(DisplayName="Fournisseur vidéo en ligne"))
+    FString OnlineVideoProviderId;
+
+    UPROPERTY(EditAnywhere, Config, Category="Média|En ligne", meta=(DisplayName="Fournisseur 3D en ligne"))
+    FString Online3DProviderId;
+
+
+    UPROPERTY(EditAnywhere, Config, Category="Média|Import 3D", meta=(DisplayName="Collision simple (boîte)"))
+    bool bImport3DCollision = true;
+
+    UPROPERTY(EditAnywhere, Config, Category="Média|Import 3D", meta=(DisplayName="Activer Nanite"))
+    bool bImport3DNanite = false;
+
+    UPROPERTY(EditAnywhere, Config, Category="Média|Import 3D", meta=(ClampMin="0", ClampMax="100000", DisplayName="Taille cible (cm)", ToolTip="0 : garder l'échelle du fichier. Sinon, la plus grande dimension est mise à cette taille."))
+    float Import3DTargetSizeCm = 0.0f;
+
+    FString ResolveModelPath(const FString& Path) const;
+    FString GetMainModel() const { return ResolveModelPath(MainModelPath.FilePath); }
+    FString GetCoderModel() const;
+    // Adds a model picked anywhere to RecentModelPaths (10 at most). The caller saves the config.
+    void RememberModel(const FString& Path);
+};
+
+/**
+ * Project rules shared by the team (versioned in Config/DefaultEditor.ini).
+ * Hard rules are enforced by code; soft rules are sent to the model with every request.
+ */
+UCLASS(Config=Editor, DefaultConfig, meta=(DisplayName="UE Assist - Règles du projet"))
+class UEASSISTEDITOR_API UUEAssistProjectSettings : public UDeveloperSettings
+{
+    GENERATED_BODY()
+
+public:
+    UUEAssistProjectSettings();
+
+    virtual FName GetCategoryName() const override { return TEXT("Plugins"); }
+    virtual FName GetSectionName() const override { return TEXT("UE Assist Rules"); }
+
+#if WITH_EDITOR
+    virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+#endif
+
+    UPROPERTY(EditAnywhere, Config, Category="Jeu de règles", meta=(DisplayName="Jeu de règles", ToolTip="Prudent : lecture et création confirmées, pas de suppression ni de code. Standard : tout est proposé puis confirmé. Libre : moins de confirmations, corrections automatiques. Modifier une règle à la main passe en Personnalisé."))
+    EUEAssistRulePreset RulePreset = EUEAssistRulePreset::Standard;
+
+    UPROPERTY(EditAnywhere, Config, Category="Règles dures", meta=(DisplayName="Racines autorisées", ToolTip="Chemins de package où l'IA peut écrire. Le niveau courant doit s'y trouver ; les médias générés sont importés dans la première racine."))
+    TArray<FString> AllowedContentRoots;
+
+    UPROPERTY(EditAnywhere, Config, Category="Règles dures", meta=(DisplayName="Dossiers de code autorisés", ToolTip="Dossiers (relatifs au projet) où l'IA peut écrire du C++. .Build.cs, .Target.cs et .uproject restent interdits."))
+    TArray<FString> AllowedSourceDirs;
+
+    UPROPERTY(EditAnywhere, Config, Category="Règles dures", meta=(DisplayName="Confirmer avant toute écriture", ToolTip="Création, modification, sauvegarde et import. Les suppressions, scripts et fichiers de code demandent toujours de cliquer APPLIQUER pour la première proposition ; désactivé (Libre), les corrections automatiques d'une tâche déjà approuvée s'appliquent sans redemander, sauf si le script corrigé contient un motif risqué."))
+    bool bConfirmBeforeWrite = true;
+
+    UPROPERTY(EditAnywhere, Config, Category="Règles dures", meta=(DisplayName="Autoriser les suppressions", ToolTip="Toujours confirmées."))
+    bool bAllowDeletion = true;
+
+    UPROPERTY(EditAnywhere, Config, Category="Règles dures", meta=(DisplayName="Autoriser les scripts Python", ToolTip="Niveau « projet critique » : le script est affiché et doit être appliqué à la main."))
+    bool bAllowPythonScripts = true;
+
+    UPROPERTY(EditAnywhere, Config, Category="Règles dures", meta=(DisplayName="Autoriser les modifications de code C++", ToolTip="Niveau « projet critique » : diff affiché, copie de sauvegarde, application à la main."))
+    bool bAllowCodeChanges = true;
+
+    UPROPERTY(EditAnywhere, Config, Category="Règles dures", meta=(DisplayName="Confirmer avant compilation"))
+    bool bConfirmCompile = true;
+
+    UPROPERTY(EditAnywhere, Config, Category="Règles dures", meta=(ClampMin="1", ClampMax="5000", DisplayName="Acteurs max par tâche"))
+    int32 MaxActorsPerTask = 200;
+
+    UPROPERTY(EditAnywhere, Config, Category="Règles dures", meta=(ClampMin="1", ClampMax="5", DisplayName="Exécutions max par tâche", ToolTip="Première exécution comprise : 3 = une exécution puis au plus 2 corrections automatiques. Au-delà, la tâche passe en « décision utilisateur requise » au lieu de boucler."))
+    int32 MaxCorrectionAttempts = 3;
+
+    UPROPERTY(EditAnywhere, Config, Category="Règles dures", meta=(DisplayName="Autoriser les fournisseurs en ligne", ToolTip="Désactivé : aucune requête ne quitte la machine (LLM, image, vidéo, 3D)."))
+    bool bAllowOnlineProviders = false;
+
+    UPROPERTY(EditAnywhere, Config, Category="Règles souples", meta=(DisplayName="Règles transmises à l'IA"))
+    TArray<FString> SoftRules;
+
+    FString GetPrimaryRoot() const;
+    void ApplyPreset(EUEAssistRulePreset Preset);
+};

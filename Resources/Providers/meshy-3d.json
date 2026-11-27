@@ -1,0 +1,47 @@
+{
+  "id": "meshy-3d",
+  "display_name": "Meshy (texte vers 3D)",
+  "kind": "3d",
+  "model": "meshy text-to-3d",
+  "base_url": "https://api.meshy.ai/openapi/v2",
+  "api_key_env": "MESHY_API_KEY",
+  "auth_header": "Authorization",
+  "auth_prefix": "Bearer ",
+  "cost_note": "facturé en crédits Meshy : une ébauche (preview) puis un texturage (refine), voir la grille tarifaire Meshy.",
+  "license": "Conditions d'utilisation Meshy (droits commerciaux selon l'abonnement).",
+  "submit": {
+    "method": "POST",
+    "path": "/text-to-3d",
+    "id_field": "result",
+    "body": {
+      "mode": "preview",
+      "prompt": "{{prompt}}",
+      "should_remesh": true
+    }
+  },
+  "followup": {
+    "method": "POST",
+    "path": "/text-to-3d",
+    "id_field": "result",
+    "body": {
+      "mode": "refine",
+      "preview_task_id": "{{task_id}}",
+      "enable_pbr": true
+    }
+  },
+  "poll": {
+    "method": "GET",
+    "path": "/text-to-3d/{{task_id}}",
+    "status_field": "status",
+    "done_values": ["SUCCEEDED"],
+    "failed_values": ["FAILED", "CANCELED", "EXPIRED"],
+    "error_field": "task_error.message",
+    "interval_s": 5,
+    "timeout_s": 1200
+  },
+  "result": {
+    "url_field": "model_urls.glb",
+    "format": "glb"
+  },
+  "import": "static_mesh"
+}
