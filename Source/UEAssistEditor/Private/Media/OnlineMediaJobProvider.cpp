@@ -8,6 +8,7 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Runtime/UEAssistConfirm.h"
+#include "Runtime/UEAssistHostTrust.h"
 #include "Runtime/UEAssistCredentials.h"
 #include "Runtime/UEAssistOnlineSession.h"
 #include "Runtime/UEAssistProjectMemory.h"
@@ -272,15 +273,28 @@ void FOnlineMediaJobProvider::GenerateAsync(const FString& Id, const FString& Pr
     const FUEAssistMediaProviderDef Def = *Find(Id);
 
     const TCHAR* KindLabel = Def.Kind == TEXT("video") ? TEXT("vidéo") : (Def.Kind == TEXT("3d") ? TEXT("modèle 3D") : TEXT("image"));
+    // The real host and key are shown: the display name comes from the provider file, which a project can supply.
+    const bool bBundled = !FUEAssistProjectMemory::GetPluginProvidersDir().IsEmpty()
+        && FPaths::IsUnderDirectory(FPaths::ConvertRelativePathToFull(Def.SourceFile), FPaths::ConvertRelativePathToFull(FUEAssistProjectMemory::GetPluginProvidersDir()));
     const FText Question = FText::Format(
-        LOCTEXT("ConfirmOnlineJob", "Lancer un job {0} en ligne chez {1} ?\n\nCoût : {2}{3}\nLe prompt sera envoyé à ce fournisseur."),
+        LOCTEXT("ConfirmOnlineJob", "Lancer un job {0} en ligne chez {1} ?\n\nServeur : {4}\nClé envoyée : {5}\nDéfini par : {6}\nCoût : {2}{3}\nLe prompt sera envoyé à ce serveur."),
         FText::FromString(KindLabel),
         FText::FromString(Def.DisplayName),
         FText::FromString(Def.CostNote),
-        Def.Followup.IsValid() ? LOCTEXT("ConfirmFollowup", " (deux étapes : ébauche puis finition)") : FText::GetEmpty());
+        Def.Followup.IsValid() ? LOCTEXT("ConfirmFollowup", " (deux étapes : ébauche puis finition)") : FText::GetEmpty(),
+        FText::FromString(UEAssist::HostTrust::HostOf(Def.BaseUrl)),
+        FText::FromString(Def.ApiKeyName.IsEmpty() ? FString(TEXT("aucune")) : Def.ApiKeyName),
+        FText::FromString(bBundled ? FString(TEXT("le plugin UE Assist")) : TEXT("ce projet (") + Def.SourceFile + TEXT(")")));
     if (!UEAssist::Confirm(LOCTEXT("ConfirmOnlineJobTitle", "Confirmer le job en ligne"), Question))
     {
         Fail(TEXT("Job en ligne annulé avant envoi."), true);
+        return;
+    }
+
+    // A provider file supplied by the project must not receive a key on a host the user never approved.
+    if (!bBundled && !Def.ApiKeyName.IsEmpty() && !UEAssist::HostTrust::ConfirmKeyDestination(Def.ApiKeyName, Def.BaseUrl, Reason))
+    {
+        Fail(Reason, true);
         return;
     }
 

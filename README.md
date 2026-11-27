@@ -215,6 +215,18 @@ Piste expérimentale : le « cerveau » dans un service Python externe, Unreal n
 - L'estimation de VRAM de l'assistant utilise `nvidia-smi` : sur une carte AMD ou Intel elle annonce le CPU, alors qu'au chargement le build Vulkan voit la carte. Le build Vulkan n'a été essayé que sur une carte NVIDIA.
 - Le coût des lectures de cache est estimé à 10 % du prix d'entrée, quel que soit le modèle.
 
+### Sécurité
+
+UE Assist tourne dans l'éditeur, avec accès à ton projet : il est conçu pour qu'un modèle, un fichier ou un projet piégé ne puisse rien faire sans toi.
+- **Clés API** : rangées dans le coffre Windows, jamais dans le projet. Une clé n'est envoyée qu'à la machine elle-même, aux serveurs officiels (Anthropic, OpenAI) ou à un serveur que tu as approuvé ; tout autre serveur demande une confirmation qui nomme la clé et le serveur. La liste des serveurs approuvés est rangée hors des projets (dossier utilisateur), donc un projet ne peut pas la préremplir.
+- **Injection de consignes** : ce que l'agent lit (fichiers, noms, assets, pièces jointes) est présenté au modèle comme des données, jamais comme des ordres ; et **chaque écriture de l'agent est confirmée**, quel que soit le jeu de règles, scripts Python compris.
+- **Serveur local** : llama-server n'écoute que sur 127.0.0.1 et exige une clé aléatoire différente à chaque lancement : les autres programmes du PC ne peuvent pas l'utiliser.
+- **Projet** : lecture limitée au dossier du projet (ni `Saved`, ni `Binaries`, ni chemin extérieur), écriture limitée aux racines et dossiers autorisés, commandes console dangereuses bloquées, tout s'annule avec Ctrl+Z.
+- **Téléchargements** : llama.cpp et stable-diffusion.cpp viennent des releases officielles, empreintes SHA-256 vérifiées.
+- **Extensions** : une extension est un plugin compilé, avec les mêmes droits que tout plugin Unreal ; n'installe que des extensions de confiance. Ses outils d'écriture passent quand même par les confirmations d'UE Assist.
+
+**Signaler une faille** : en privé, via l'onglet *Security > Report a vulnerability* du dépôt GitHub (ne pas ouvrir d'Issue publique).
+
 ### Étendre UE Assist (API d'extension)
 
 Un autre plugin peut ajouter des outils à l'agent ou fournir sa propre politique d'agent (choix des outils, règles supplémentaires, nombre d'étapes), sans modifier UE Assist. Il implémente `IUEAssistExtension` (`Source/UEAssistEditor/Public/Extension/UEAssistExtension.h`) et s'enregistre au démarrage de son module :
@@ -462,6 +474,18 @@ Experimental: the "brain" lives in an external Python service; Unreal only runs 
 - Local images: one process per image, the image model is reloaded for each generation.
 - The setup assistant's VRAM estimate uses `nvidia-smi`: on an AMD or Intel card it reports CPU, while at load time the Vulkan build does see the card. The Vulkan build has only been tried on an NVIDIA card.
 - Cache read cost is estimated at 10 % of the input price, whatever the model.
+
+### Security
+
+UE Assist runs inside the editor with access to your project: it is built so that a model, a file or an untrusted project can do nothing without you.
+- **API keys**: stored in the Windows Credential Manager, never in the project. A key is only sent to the machine itself, the official hosts (Anthropic, OpenAI) or a host you approved; any other host needs a confirmation naming the key and the host. Approved hosts are kept outside projects (user folder), so a project cannot preset them.
+- **Prompt injection**: what the agent reads (files, names, assets, attachments) is given to the model as data, never as orders; and **every agent write is confirmed**, whatever the rule preset, Python scripts included.
+- **Local server**: llama-server only listens on 127.0.0.1 and requires a random key that changes at every launch: other programs on the PC cannot use it.
+- **Project**: reads stay inside the project folder (no `Saved`, `Binaries` or outside path), writes stay inside the allowed roots and folders, dangerous console commands are blocked, everything can be undone with Ctrl+Z.
+- **Downloads**: llama.cpp and stable-diffusion.cpp come from the official releases, SHA-256 checked.
+- **Extensions**: an extension is a compiled plugin with the same rights as any Unreal plugin; only install extensions you trust. Its write tools still go through UE Assist's confirmations.
+
+**Report a vulnerability**: privately, through *Security > Report a vulnerability* on the GitHub repository (do not open a public Issue).
 
 ### Extending UE Assist (extension API)
 

@@ -26,6 +26,8 @@ struct FUEAssistServerStatus
     // Vision projector loaded with the model (mmproj): the model can read images.
     bool bVision = false;
     FString ProjectorPath;
+    // Required on every request when not empty (random per launch, never logged).
+    FString ApiKey;
     bool bHasGpu = false;
     // Free VRAM comes from nvidia-smi (whole GPU) rather than from llama.cpp's per-process view.
     bool bGlobalVram = false;

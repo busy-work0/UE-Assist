@@ -5,6 +5,7 @@
 #include "Core/UEAssistJson.h"
 #include "UEAssistSettings.h"
 #include "Runtime/UEAssistCredentials.h"
+#include "Runtime/UEAssistHostTrust.h"
 #include "Runtime/UEAssistOnlineSession.h"
 
 FString FOnlineLLMProvider::GetProviderId() const
@@ -121,7 +122,8 @@ bool FOnlineLLMProvider::BuildStreamRequest(const FUEAssistRequest& Request, FUE
             BaseUrl.LeftChopInline(1);
         }
         const FString Model = Settings->OpenAIModel.TrimStartAndEnd();
-        const bool bOfficialOpenAI = BaseUrl.Contains(TEXT("api.openai.com"));
+        // The host itself, not a substring: "https://other.example/api.openai.com" is not OpenAI.
+        const bool bOfficialOpenAI = UEAssist::HostTrust::HostOf(BaseUrl) == TEXT("api.openai.com");
         Out.Model = Model;
         Out.Dialect = EUEAssistStreamDialect::OpenAI;
         Out.Url = BaseUrl + TEXT("/chat/completions");
@@ -207,6 +209,13 @@ void FOnlineLLMProvider::ExecuteAsync(const FUEAssistRequest& Request, FUEAssist
 
     FUEAssistStreamRequest StreamRequest;
     if (!BuildStreamRequest(Request, StreamRequest, Reason))
+    {
+        Fail(Reason);
+        return;
+    }
+    // The base URL can come from settings preset by a project: the key only goes to a host the user trusts.
+    const UUEAssistSettings* KeySettings = GetDefault<UUEAssistSettings>();
+    if (!UEAssist::HostTrust::ConfirmKeyDestination(Kind == EKind::Anthropic ? KeySettings->AnthropicApiKeyName : KeySettings->OpenAIApiKeyName, StreamRequest.Url, Reason))
     {
         Fail(Reason);
         return;

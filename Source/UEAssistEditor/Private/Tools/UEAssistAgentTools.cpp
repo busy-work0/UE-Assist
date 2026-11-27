@@ -231,10 +231,9 @@ bool FUEAssistAgentTools::CanWriteLevel(FString& OutReason) const
 
 bool FUEAssistAgentTools::ConfirmWrite(const FString& Title, const FString& Detail, bool bAlways) const
 {
-    if (!bAlways && !GetDefault<UUEAssistProjectSettings>()->bConfirmBeforeWrite)
-    {
-        return true;
-    }
+    // Every agent write is confirmed, whatever the rule preset: what the agent reads (files, names, attachments)
+    // may contain injected instructions, so the user stays the last check.
+    (void)bAlways;
     return UEAssist::Confirm(FText::FromString(Title), FText::FromString(TEXT("L'agent UE Assist demande :\n\n") + Detail.Left(4000)));
 }
 
@@ -535,7 +534,7 @@ FString FUEAssistAgentTools::RunPython(const FString& Summary, const FString& Sc
     const TArray<FString> Risky = UEAssist::Python::FindRiskyPatterns(Script);
     const FString Detail = FString::Printf(TEXT("%s\n%s\n```python\n%s\n```"), *Summary,
         Risky.Num() > 0 ? *(TEXT("ATTENTION : ") + FString::Join(Risky, TEXT(", "))) : TEXT(""), *Script);
-    if (!ConfirmWrite(TEXT("Exécuter un script Python"), Detail, Risky.Num() > 0))
+    if (!ConfirmWrite(TEXT("Exécuter un script Python"), Detail, true))
     {
         return TEXT("Refused by the user.");
     }
@@ -588,7 +587,7 @@ FString FUEAssistAgentTools::RunRegistryTool(const FString& Tool, const TSharedP
     Action.Args = Args.IsValid() ? Args : MakeShared<FJsonObject>();
     Plan.Actions.Add(Action);
     // Validation, permissions, confirmation and the undo transaction are those of the action plans.
-    const FUEAssistToolResult Result = Registry->ApplyPlan(Plan);
+    const FUEAssistToolResult Result = Registry->ApplyPlan(Plan, true);
     bOutError = !Result.bSuccess;
     return Result.bCancelled ? FString(TEXT("Refused by the user.")) : Result.Message;
 }

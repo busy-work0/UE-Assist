@@ -36,6 +36,7 @@ namespace UEAssist::Tuning
         Caps.bKvCacheType = HasOption(HelpText, TEXT("--cache-type-k"));
         Caps.bFitTarget = HasOption(HelpText, TEXT("--fit-target"));
         Caps.bMmproj = HasOption(HelpText, TEXT("--mmproj"));
+        Caps.bApiKey = HasOption(HelpText, TEXT("--api-key"));
         Caps.bReasoningBudget = HasOption(HelpText, TEXT("--reasoning-budget"));
 
         const int32 FlashPos = HelpText.Find(TEXT("--flash-attn"));
@@ -280,7 +281,7 @@ namespace UEAssist::Tuning
         return T;
     }
 
-    FString BuildServerArguments(const FUEAssistTuning& T, const FUEAssistServerCaps& Caps, const FString& ModelPath, int32 Port, const FString& LogFile, bool bDisableThinking, const FString& ProjectorPath)
+    FString BuildServerArguments(const FUEAssistTuning& T, const FUEAssistServerCaps& Caps, const FString& ModelPath, int32 Port, const FString& LogFile, bool bDisableThinking, const FString& ProjectorPath, const FString& ApiKey)
     {
         FString Args = FString::Printf(TEXT("-m \"%s\" --host 127.0.0.1 --port %d -c %d -t %d"), *ModelPath, Port, T.ContextSize, T.Threads);
         if (!ProjectorPath.IsEmpty())
@@ -315,6 +316,10 @@ namespace UEAssist::Tuning
         if (bDisableThinking && Caps.bReasoningBudget)
         {
             Args += TEXT(" --reasoning-budget 0");
+        }
+        if (Caps.bApiKey && !ApiKey.IsEmpty())
+        {
+            Args += FString::Printf(TEXT(" --api-key %s"), *ApiKey);
         }
         if (Caps.bLogFile && !LogFile.IsEmpty())
         {

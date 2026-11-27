@@ -150,6 +150,10 @@ void FLocalLlamaProvider::StartChat(uint64 CallId, const FUEAssistRequest& Reque
 
     FUEAssistStreamRequest StreamRequest;
     StreamRequest.Url = Server->GetBaseUrl() + TEXT("/v1/chat/completions");
+    if (!Server->GetStatus().ApiKey.IsEmpty())
+    {
+        StreamRequest.Headers.Add(TEXT("Authorization"), TEXT("Bearer ") + Server->GetStatus().ApiKey);
+    }
     StreamRequest.Body = UEAssist::Json::Serialize(Body);
     StreamRequest.Dialect = EUEAssistStreamDialect::OpenAI;
     StreamRequest.ProviderId = GetProviderId();

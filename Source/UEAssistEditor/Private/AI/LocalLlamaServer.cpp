@@ -17,6 +17,7 @@
 #include "Runtime/UEAssistConfirm.h"
 #include "Runtime/UEAssistRunLogger.h"
 #include "Misc/App.h"
+#include "Misc/Guid.h"
 #include "SocketSubsystem.h"
 #include "Sockets.h"
 
@@ -38,6 +39,8 @@ namespace
         FString Signature;
         // Vision projector to load with the model (empty: none).
         FString ProjectorPath;
+        // Random key for this launch (used when llama-server supports --api-key).
+        FString ApiKey;
     };
 
     FString GetStateFilePath()
@@ -136,6 +139,7 @@ struct FLocalLlamaServer::FPrepared
     int32 FallbackLevel = 0;
     FUEAssistGgufInfo Model;
     FString ProjectorPath;
+    FString ApiKey;
     bool bHasGpu = false;
     bool bGlobalVram = false;
     FUEAssistDeviceInfo Gpu;
@@ -248,6 +252,7 @@ namespace
                     Result->Tuning.TotalLayers = Result->AdoptTotalLayers;
                     Result->Model = UEAssist::Gguf::ReadInfo(ModelPath);
                     State->TryGetStringField(TEXT("projector"), Result->ProjectorPath);
+                    State->TryGetStringField(TEXT("api_key"), Result->ApiKey);
                     FString RunningBuild;
                     if (State->TryGetStringField(TEXT("build"), RunningBuild) && !RunningBuild.IsEmpty())
                     {
@@ -375,7 +380,8 @@ namespace
             return Result;
         }
 
-        Result->Arguments = UEAssist::Tuning::BuildServerArguments(Result->Tuning, Caps, ModelPath, Result->Port, FLocalLlamaServer::GetServerLogPath(), Settings.bDisableThinking, Result->ProjectorPath);
+        Result->ApiKey = Caps.bApiKey ? Settings.ApiKey : FString();
+        Result->Arguments = UEAssist::Tuning::BuildServerArguments(Result->Tuning, Caps, ModelPath, Result->Port, FLocalLlamaServer::GetServerLogPath(), Settings.bDisableThinking, Result->ProjectorPath, Result->ApiKey);
         Result->bOk = true;
         return Result;
     }
@@ -552,6 +558,7 @@ void FLocalLlamaServer::BeginPrepare(const FString& ModelPath, int32 FallbackLev
     Launch.ThreadsOverride = Settings->ThreadsOverride;
     Launch.bDisableThinking = !Settings->bLocalModelThinking;
     Launch.Signature = Signature;
+    Launch.ApiKey = FGuid::NewGuid().ToString(EGuidFormats::Digits) + FGuid::NewGuid().ToString(EGuidFormats::Digits);
     if (Settings->bEnableVision && !bSkipProjector)
     {
         Launch.ProjectorPath = UEAssist::LlamaBuilds::FindProjector(ModelPath, Settings->VisionProjectorPath.FilePath);
@@ -620,6 +627,7 @@ void FLocalLlamaServer::OnPrepared(uint64 PrepareGeneration, TSharedPtr<FPrepare
     Status.Gpu = Prepared->Gpu;
     Status.FallbackLevel = Prepared->FallbackLevel;
     Status.ProjectorPath = Prepared->ProjectorPath;
+    Status.ApiKey = Prepared->ApiKey;
     Status.bVision = !Prepared->ProjectorPath.IsEmpty();
 
     if (Prepared->bAdopt)
@@ -636,7 +644,7 @@ void FLocalLlamaServer::OnPrepared(uint64 PrepareGeneration, TSharedPtr<FPrepare
         IFileManager::Get().Delete(*GetServerLogPath(), false, true, true);
         Process = FPlatformProcess::CreateProc(*Prepared->ExePath, *Prepared->Arguments, true, true, true, &ProcessId, 0, *FPaths::GetPath(Prepared->ExePath), nullptr, nullptr);
         FUEAssistRunLogger::Append(FString::Printf(TEXT("llama-server: lancement de %s (niveau de repli %d) %s | %s"),
-            *Prepared->ExePath, Prepared->FallbackLevel, *Prepared->Arguments, *FString::Join(Prepared->Tuning.Reasons, TEXT(" "))));
+            *Prepared->ExePath, Prepared->FallbackLevel, *(Prepared->ApiKey.IsEmpty() ? Prepared->Arguments : Prepared->Arguments.Replace(*Prepared->ApiKey, TEXT("***"))), *FString::Join(Prepared->Tuning.Reasons, TEXT(" "))));
         if (!Process.IsValid())
         {
             Status.State = EUEAssistServerState::Failed;
@@ -691,6 +699,10 @@ bool FLocalLlamaServer::TickHealth(float)
     TWeakPtr<FLocalLlamaServer> WeakThis = AsShared();
     HealthRequest = FHttpModule::Get().CreateRequest();
     HealthRequest->SetURL(GetBaseUrl() + TEXT("/health"));
+    if (!Status.ApiKey.IsEmpty())
+    {
+        HealthRequest->SetHeader(TEXT("Authorization"), TEXT("Bearer ") + Status.ApiKey);
+    }
     HealthRequest->SetVerb(TEXT("GET"));
     HealthRequest->SetTimeout(2.0f);
     HealthRequest->OnProcessRequestComplete().BindLambda([WeakThis, CheckGeneration](FHttpRequestPtr, FHttpResponsePtr Response, bool bConnected)
@@ -904,6 +916,7 @@ void FLocalLlamaServer::WriteStateFile() const
     State->SetNumberField(TEXT("context"), Status.Tuning.ContextSize);
     State->SetStringField(TEXT("kv_cache"), Status.Tuning.KvCacheType);
     State->SetStringField(TEXT("projector"), Status.ProjectorPath);
+    State->SetStringField(TEXT("api_key"), Status.ApiKey);
     FFileHelper::SaveStringToFile(UEAssist::Json::Serialize(State), *GetStateFilePath(), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
 }
 

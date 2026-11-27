@@ -26,6 +26,7 @@ struct FUEAssistServerCaps
     bool bFlashAttnFlag = false;
     bool bFitTarget = false;
     bool bMmproj = false;
+    bool bApiKey = false;
 };
 
 struct FUEAssistTuningInput
@@ -103,7 +104,8 @@ namespace UEAssist::Tuning
 
     // bDisableThinking adds --reasoning-budget 0 so reasoning models answer directly.
     // ProjectorPath (optional) loads a vision projector with --mmproj.
-    UEASSISTEDITOR_API FString BuildServerArguments(const FUEAssistTuning& Tuning, const FUEAssistServerCaps& Caps, const FString& ModelPath, int32 Port, const FString& LogFile, bool bDisableThinking, const FString& ProjectorPath = FString());
+    // ApiKey (optional) requires that key on every request (--api-key), so other programs cannot use the local server.
+    UEASSISTEDITOR_API FString BuildServerArguments(const FUEAssistTuning& Tuning, const FUEAssistServerCaps& Caps, const FString& ModelPath, int32 Port, const FString& LogFile, bool bDisableThinking, const FString& ProjectorPath = FString(), const FString& ApiKey = FString());
 
     UEASSISTEDITOR_API bool ParseOffloadedLayers(const FString& LogText, int32& OutOffloaded, int32& OutTotal);
     UEASSISTEDITOR_API bool LooksLikeOutOfMemory(const FString& LogText);
