@@ -1,0 +1,83 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "AI/UEAssistAgent.h"
+#include "Features/IModularFeature.h"
+
+/**
+ * Extension API of UE Assist. Another plugin (an add-on, or a separate commercial module) extends UE Assist without
+ * changing it: it implements IUEAssistExtension and registers it as a modular feature, usually in StartupModule:
+ *
+ *     IModularFeatures::Get().RegisterModularFeature(IUEAssistExtension::GetModularFeatureName(), &MyExtension);
+ *
+ * and unregisters it in ShutdownModule. UE Assist discovers the registered extensions when a task starts.
+ *
+ * What an extension can do:
+ *  - add agent tools (read or write). Write tools always go through UE Assist's safety: project rules, confirmation,
+ *    one undoable transaction. An extension cannot replace a built-in tool or bypass the rules;
+ *  - provide an agent policy (tool selection, extra instructions, step budget). The policy with the highest priority
+ *    is used; without any extension, the built-in default policy runs.
+ */
+
+/** Information the agent policy receives for each step. */
+struct FUEAssistAgentContext
+{
+    FString Goal;
+    // Online model, or local model (path) for profile-based policies.
+    bool bOnline = false;
+    FString ProviderId;
+    FString ModelPath;
+    const TArray<FUEAssistAgentStep>* Steps = nullptr;
+};
+
+/** How the agent works: which tools it sees, extra rules, how many steps it may take. */
+class UEASSISTEDITOR_API IUEAssistAgentPolicy
+{
+public:
+    virtual ~IUEAssistAgentPolicy() = default;
+
+    // Higher wins when several extensions provide a policy. The built-in policy has priority 0.
+    virtual int32 GetPriority() const = 0;
+    virtual FString GetName() const = 0;
+    // Tools shown to the model for this step (a subset of All; final_answer is always added).
+    virtual TArray<FUEAssistAgentToolSpec> SelectTools(const FUEAssistAgentContext& Context, const TArray<FUEAssistAgentToolSpec>& All) const { return All; }
+    // Appended to the agent instructions (domain rules, conventions of a studio...).
+    virtual FString GetExtraInstructions(const FUEAssistAgentContext& Context) const { return FString(); }
+    // Maximum number of steps; Default comes from the settings.
+    virtual int32 GetMaxSteps(const FUEAssistAgentContext& Context, int32 Default) const { return Default; }
+};
+
+/** A tool brought by an extension. Execute runs on the game thread; bOutError marks a failed or refused call. */
+struct FUEAssistExtensionTool
+{
+    FUEAssistAgentToolSpec Spec;
+    TFunction<FString(const TSharedPtr<FJsonObject>& Args, bool& bOutError)> Execute;
+};
+
+class UEASSISTEDITOR_API IUEAssistExtension : public IModularFeature
+{
+public:
+    static FName GetModularFeatureName()
+    {
+        static const FName Name(TEXT("UEAssistExtension"));
+        return Name;
+    }
+
+    virtual ~IUEAssistExtension() = default;
+
+    virtual FString GetExtensionName() const = 0;
+    virtual FString GetExtensionVersion() const { return FString(); }
+    // Agent tools added by this extension.
+    virtual TArray<FUEAssistExtensionTool> GetAgentTools() const { return {}; }
+    // Agent policy of this extension, or null.
+    virtual TSharedPtr<IUEAssistAgentPolicy> GetAgentPolicy() const { return nullptr; }
+};
+
+namespace UEAssist::Extensions
+{
+    UEASSISTEDITOR_API TArray<IUEAssistExtension*> GetAll();
+    // The registered policy with the highest priority, or the built-in default policy.
+    UEASSISTEDITOR_API TSharedRef<IUEAssistAgentPolicy> GetAgentPolicy();
+    // "Name 1.2, Other 0.3": shown in the panel and the logs.
+    UEASSISTEDITOR_API FString Describe();
+}

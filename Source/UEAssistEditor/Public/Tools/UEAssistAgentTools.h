@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "AI/UEAssistAgent.h"
+#include "Extension/UEAssistExtension.h"
 #include "Tools/UEAssistToolRegistry.h"
 
 /**
@@ -44,6 +45,12 @@ private:
     bool CanWriteLevel(FString& OutReason) const;
     bool ConfirmWrite(const FString& Title, const FString& Detail, bool bAlways) const;
 
+    // Tools added by extensions (IUEAssistExtension), with the extension that provides each one.
+    void AddExtensionTools();
+    FString RunExtensionTool(const FString& Tool, const TSharedPtr<FJsonObject>& Args, bool& bOutError);
+
     TSharedPtr<FUEAssistToolRegistry> Registry;
     TArray<FUEAssistAgentToolSpec> Specs;
+    TMap<FString, FUEAssistExtensionTool> ExtensionTools;
+    TMap<FString, FString> ExtensionOfTool;
 };

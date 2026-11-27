@@ -24,6 +24,7 @@
 #include "Runtime/UEAssistProjectMemory.h"
 #include "Runtime/UEAssistRunLogger.h"
 #include "Core/UEAssistTuning.h"
+#include "Extension/UEAssistExtension.h"
 #include "Tools/UEAssistAgentTools.h"
 
 #define LOCTEXT_NAMESPACE "UEAssistOrchestrator"
@@ -421,7 +422,11 @@ FUEAssistRequest FAgentOrchestrator::MakeRequest(const FString& Prompt, ERole Ro
     case ERole::Agent:
         Request.MaxOutputTokens = 3000;
         Request.Temperature = 0.1f;
-        Instruction = Run.AgentTools.IsValid() ? UEAssist::Agent::BuildInstructions(Run.AgentTools->GetSpecs(), GetDefault<UUEAssistSettings>()->AgentMaxSteps) : FString();
+        Instruction = UEAssist::Agent::BuildInstructions(Run.AgentStepTools, Run.AgentMaxSteps);
+        if (!Run.AgentExtraInstructions.IsEmpty())
+        {
+            Instruction += TEXT("\n") + Run.AgentExtraInstructions;
+        }
         break;
     case ERole::Reviewer:
         Request.MaxOutputTokens = 700;
@@ -643,6 +648,9 @@ void FAgentOrchestrator::StartTask(const FString& TaskId)
         break;
     case EUEAssistRouteKind::Agent:
         Run.AgentTools = MakeShared<FUEAssistAgentTools>(Tools);
+        Run.AgentPolicy = UEAssist::Extensions::GetAgentPolicy();
+        FUEAssistRunLogger::Append(FString::Printf(TEXT("%s : agent, politique « %s », extensions : %s."), *TaskId, *Run.AgentPolicy->GetName(),
+            *(UEAssist::Extensions::Describe().IsEmpty() ? FString(TEXT("aucune")) : UEAssist::Extensions::Describe())));
         RunAgentStep(Run.Id);
         break;
     default:
@@ -848,7 +856,19 @@ void FAgentOrchestrator::RunAgentStep(uint64 RunId)
     {
         return;
     }
-    const int32 MaxSteps = FMath::Max(2, GetDefault<UUEAssistSettings>()->AgentMaxSteps);
+    // The policy (built-in, or an extension's) chooses the tools shown, extra rules and the step budget.
+    FUEAssistAgentContext AgentContext;
+    AgentContext.Goal = Run.Spec.Prompt;
+    AgentContext.bOnline = Run.Route.Engine == EUEAssistEngine::Online;
+    AgentContext.ProviderId = Run.Route.ProviderId;
+    AgentContext.ModelPath = AgentContext.bOnline ? FString() : GetDefault<UUEAssistSettings>()->GetMainModel();
+    AgentContext.Steps = &Run.AgentSteps;
+    const int32 MaxSteps = FMath::Clamp(Run.AgentPolicy->GetMaxSteps(AgentContext, GetDefault<UUEAssistSettings>()->AgentMaxSteps), 2, 100);
+    const TArray<FUEAssistAgentToolSpec> Selected = Run.AgentPolicy->SelectTools(AgentContext, Run.AgentTools->GetSpecs());
+    // Only known tools: a policy may narrow the list, never invent tools.
+    Run.AgentStepTools = Selected.FilterByPredicate([this](const FUEAssistAgentToolSpec& Spec) { return Run.AgentTools->Find(Spec.Name) != nullptr; });
+    Run.AgentMaxSteps = MaxSteps;
+    Run.AgentExtraInstructions = Run.AgentPolicy->GetExtraInstructions(AgentContext);
     const int32 StepNumber = Run.AgentSteps.Num() + 1;
     Run.bAgentFinalOnly = Run.bAgentFinalOnly || StepNumber >= MaxSteps;
 
@@ -858,7 +878,7 @@ void FAgentOrchestrator::RunAgentStep(uint64 RunId)
     // Room left for the transcript: the context budget minus the instructions (tool catalog), the goal and ~2000
     // characters kept for the answer. Each observation still gets a minimum share (see BuildTranscript).
     const int32 Budget = Run.Route.Engine == EUEAssistEngine::Online ? 200000 : Context * 3 / 2;
-    const int32 Instructions = UEAssist::Agent::BuildInstructions(Run.AgentTools->GetSpecs(), MaxSteps).Len();
+    const int32 Instructions = UEAssist::Agent::BuildInstructions(Run.AgentStepTools, MaxSteps).Len() + Run.AgentExtraInstructions.Len();
     FString Prompt = TEXT("USER GOAL:\n") + Run.Spec.Prompt + TEXT("\n\n") + UEAssist::Agent::BuildTranscript(Run.AgentSteps, Budget - Instructions - Run.Spec.Prompt.Len() - 2000);
     if (!Run.Feedback.IsEmpty())
     {
@@ -869,7 +889,7 @@ void FAgentOrchestrator::RunAgentStep(uint64 RunId)
         : FString::Printf(TEXT("Step %d of at most %d: choose the next tool call."), StepNumber, MaxSteps);
 
     FUEAssistRequest Request = MakeRequest(Prompt, ERole::Agent);
-    Request.ResponseSchema = UEAssist::Agent::BuildStepSchema(Run.AgentTools->GetSpecs(), Run.bAgentFinalOnly);
+    Request.ResponseSchema = UEAssist::Agent::BuildStepSchema(Run.AgentStepTools, Run.bAgentFinalOnly);
     AddTaskContext(Request, true);
     SetStatus(RunId, FString::Printf(TEXT("Agent : étape %d/%d..."), StepNumber, MaxSteps));
 

@@ -134,6 +134,48 @@ FUEAssistAgentTools::FUEAssistAgentTools(TSharedPtr<FUEAssistToolRegistry> InReg
             }
         }
     }
+    AddExtensionTools();
+}
+
+void FUEAssistAgentTools::AddExtensionTools()
+{
+    for (const IUEAssistExtension* Extension : UEAssist::Extensions::GetAll())
+    {
+        if (!Extension)
+        {
+            continue;
+        }
+        for (const FUEAssistExtensionTool& Tool : Extension->GetAgentTools())
+        {
+            // Built-in tools and final_answer cannot be replaced: the core keeps its guarantees.
+            if (Tool.Spec.Name.IsEmpty() || !Tool.Execute || Find(Tool.Spec.Name) || Tool.Spec.Name == UEAssist::Agent::FinalTool)
+            {
+                UE_LOG(LogTemp, Warning, TEXT("UE Assist: outil d'extension ignoré (%s de %s) : nom vide, déjà pris ou sans exécution."), *Tool.Spec.Name, *Extension->GetExtensionName());
+                continue;
+            }
+            Specs.Add(Tool.Spec);
+            ExtensionTools.Add(Tool.Spec.Name, Tool);
+            ExtensionOfTool.Add(Tool.Spec.Name, Extension->GetExtensionName());
+        }
+    }
+}
+
+FString FUEAssistAgentTools::RunExtensionTool(const FString& Tool, const TSharedPtr<FJsonObject>& Args, bool& bOutError)
+{
+    const FUEAssistExtensionTool& Extension = ExtensionTools[Tool];
+    if (!Extension.Spec.bWrites)
+    {
+        return Extension.Execute(Args, bOutError);
+    }
+    // Writes of an extension follow the same rules as the built-in tools: confirmation and one undoable transaction.
+    bOutError = true;
+    const FString Call = UEAssist::Agent::DescribeCall(Tool, Args, 2000);
+    if (!ConfirmWrite(FString::Printf(TEXT("Outil d'extension : %s"), *ExtensionOfTool.FindRef(Tool)), Call, false))
+    {
+        return TEXT("Refused by the user.");
+    }
+    const FScopedTransaction Transaction(FText::FromString(TEXT("UE Assist : ") + Tool));
+    return Extension.Execute(Args, bOutError);
 }
 
 void FUEAssistAgentTools::AddSpec(const TCHAR* Name, const TCHAR* Description, bool bWrites, std::initializer_list<FUEAssistToolParam> Params)
@@ -178,6 +220,7 @@ FString FUEAssistAgentTools::Execute(const FString& Tool, const TSharedPtr<FJson
         return RunPython(Arg(Args, TEXT("summary")), Script, bOutError);
     }
     if (Tool == TEXT("console_command")) { return RunConsole(Arg(Args, TEXT("command")), bOutError); }
+    if (ExtensionTools.Contains(Tool)) { return RunExtensionTool(Tool, Args, bOutError); }
     return RunRegistryTool(Tool, Args, bOutError);
 }
 

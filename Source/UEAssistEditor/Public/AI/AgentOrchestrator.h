@@ -12,6 +12,8 @@ class FProviderRegistry;
 class FOnlineMediaJobProvider;
 class FLocalImageGenerator;
 class FUEAssistAgentTools;
+class IUEAssistAgentPolicy;
+struct FUEAssistAgentContext;
 
 struct FUEAssistTaskResult
 {
@@ -146,6 +148,11 @@ private:
         TArray<FUEAssistAttachment> Attachments;
         // Agent mode: tools, steps done, consecutive errors or repeats, and whether the next step must answer.
         TSharedPtr<FUEAssistAgentTools> AgentTools;
+        // Policy of the task (an extension's, or the built-in one) and what it chose for the current step.
+        TSharedPtr<IUEAssistAgentPolicy> AgentPolicy;
+        TArray<FUEAssistAgentToolSpec> AgentStepTools;
+        int32 AgentMaxSteps = 15;
+        FString AgentExtraInstructions;
         TArray<FUEAssistAgentStep> AgentSteps;
         int32 AgentStrikes = 0;
         bool bAgentFinalOnly = false;

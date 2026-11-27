@@ -215,6 +215,29 @@ Piste expérimentale : le « cerveau » dans un service Python externe, Unreal n
 - L'estimation de VRAM de l'assistant utilise `nvidia-smi` : sur une carte AMD ou Intel elle annonce le CPU, alors qu'au chargement le build Vulkan voit la carte. Le build Vulkan n'a été essayé que sur une carte NVIDIA.
 - Le coût des lectures de cache est estimé à 10 % du prix d'entrée, quel que soit le modèle.
 
+### Étendre UE Assist (API d'extension)
+
+Un autre plugin peut ajouter des outils à l'agent ou fournir sa propre politique d'agent (choix des outils, règles supplémentaires, nombre d'étapes), sans modifier UE Assist. Il implémente `IUEAssistExtension` (`Source/UEAssistEditor/Public/Extension/UEAssistExtension.h`) et s'enregistre au démarrage de son module :
+
+```cpp
+IModularFeatures::Get().RegisterModularFeature(IUEAssistExtension::GetModularFeatureName(), &MyExtension);
+```
+
+Les outils d'écriture d'une extension passent toujours par la sécurité d'UE Assist (règles du projet, confirmation, transaction annulable) ; une extension ne peut ni remplacer un outil intégré ni contourner les règles.
+
+### Feuille de route et version Pro (prévue)
+
+UE Assist restera gratuit et open source. Prévu pour la version publique :
+- **0.8** : API d'extension (faite), profils de modèles avec étalonnage automatique, bibliothèque de modèles qui regroupe chaque modèle avec ses composants (projecteur vision, modèle brouillon, fichiers d'un modèle image).
+- **0.9** : agent qui s'adapte à chaque modèle (choix des outils selon la demande, vérification après écriture, apprentissage de la fiabilité), accélération par décodage spéculatif.
+- **1.0** : interface revue (confirmations dans le chat, annulation de toute une tâche), version stable.
+
+Une **version Pro**, payante, est envisagée pour plus tard : un module séparé qui se branche sur l'API d'extension, avec un moteur d'agent renforcé et des outils pour les studios (graphes Blueprint, matériaux, animation et Sequencer, équipe d'agents, connaissance de tout le projet, connecteurs de studio, support prioritaire). Rien de ce qui est gratuit aujourd'hui ne deviendra payant. Les retours sur la version publique (Issues, Discussions) guident les deux.
+
+### Développement
+
+UE Assist est conçu et dirigé par **busy-work0**. Une grande partie du code a été écrite avec l'assistance de l'IA **Claude** (Anthropic), puis testée et validée par l'auteur.
+
 ### Mettre à jour, nettoyer, désinstaller
 
 - **Mettre à jour le plugin** : remplacer le dossier `UEAssist` par celui d'une nouvelle [Release](https://github.com/busy-work0/UE-Assist/releases) (ou `git pull` puis recompiler).
@@ -439,6 +462,29 @@ Experimental: the "brain" lives in an external Python service; Unreal only runs 
 - Local images: one process per image, the image model is reloaded for each generation.
 - The setup assistant's VRAM estimate uses `nvidia-smi`: on an AMD or Intel card it reports CPU, while at load time the Vulkan build does see the card. The Vulkan build has only been tried on an NVIDIA card.
 - Cache read cost is estimated at 10 % of the input price, whatever the model.
+
+### Extending UE Assist (extension API)
+
+Another plugin can add agent tools or provide its own agent policy (tool selection, extra rules, step budget) without changing UE Assist. It implements `IUEAssistExtension` (`Source/UEAssistEditor/Public/Extension/UEAssistExtension.h`) and registers it when its module starts:
+
+```cpp
+IModularFeatures::Get().RegisterModularFeature(IUEAssistExtension::GetModularFeatureName(), &MyExtension);
+```
+
+Write tools of an extension always go through UE Assist's safety (project rules, confirmation, undoable transaction); an extension can neither replace a built-in tool nor bypass the rules.
+
+### Roadmap and Pro version (planned)
+
+UE Assist will stay free and open source. Planned for the public version:
+- **0.8**: extension API (done), model profiles with automatic calibration, a model library that groups each model with its components (vision projector, draft model, files of an image model).
+- **0.9**: an agent that adapts to each model (tool selection per request, verification after writes, reliability learning), speculative decoding.
+- **1.0**: reworked interface (confirmations in the chat, undo of a whole task), stable version.
+
+A paid **Pro version** is considered for later: a separate module plugged into the extension API, with a stronger agent engine and tools for studios (Blueprint graphs, materials, animation and Sequencer, agent teams, whole-project knowledge, studio connectors, priority support). Nothing that is free today will become paid. Feedback on the public version (Issues, Discussions) guides both.
+
+### Development
+
+UE Assist is designed and led by **busy-work0**. Much of the code was written with the assistance of the AI **Claude** (Anthropic), then tested and validated by the author.
 
 ### Update, clean, uninstall
 
