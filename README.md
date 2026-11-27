@@ -210,9 +210,18 @@ Piste expérimentale : le « cerveau » dans un service Python externe, Unreal n
 
 - Fournisseurs en ligne, Meshy et Seedance testés uniquement contre le serveur simulé : formats d'API à confirmer avec une vraie clé.
 - Pas de PDF en local (exporter en texte) ; pas de vidéo ni de 3D en local.
+- Agent : il n'écrit que dans les niveaux placés sous les racines autorisées (à élargir dans les règles du projet pour tes vrais niveaux) ; chaque écriture est une transaction séparée (Ctrl+Z annule une étape à la fois) ; avec un gros modèle local partiellement en RAM, une étape peut prendre plusieurs minutes.
 - Image locale : un processus par image, le modèle image est rechargé à chaque génération.
 - L'estimation de VRAM de l'assistant utilise `nvidia-smi` : sur une carte AMD ou Intel elle annonce le CPU, alors qu'au chargement le build Vulkan voit la carte. Le build Vulkan n'a été essayé que sur une carte NVIDIA.
 - Le coût des lectures de cache est estimé à 10 % du prix d'entrée, quel que soit le modèle.
+
+### Mettre à jour, nettoyer, désinstaller
+
+- **Mettre à jour le plugin** : remplacer le dossier `UEAssist` par celui d'une nouvelle [Release](https://github.com/busy-work0/UE-Assist/releases) (ou `git pull` puis recompiler).
+- **Mettre à jour les moteurs** : `Assistant > Mettre à jour llama.cpp`, ou `Tools\Get-LlamaCpp.ps1 -Tag latest` et `Tools\Get-StableDiffusionCpp.ps1 -Tag latest`.
+- **Données du plugin dans un projet** : `Saved/UE_ASSIST` (tâches, journaux, sauvegardes de code, images générées) et `UE_ASSIST/` (mémoire du projet, fournisseurs, provenance des assets). Les assets importés sont sous `<racine>/Generated`.
+- **Désinstaller** : désactiver le plugin, supprimer `Plugins/UEAssist`, puis, si tu le souhaites, les dossiers ci-dessus. Les clés API restent dans le coffre Windows sous `UE_ASSIST/<NOM>` (à retirer depuis le Gestionnaire d'identification Windows).
+- **Dépôt source propre** : `git clean -fdX` retire les sorties de compilation et les moteurs téléchargés ; les scripts de `Tools/` les réinstallent.
 
 ### Licences
 
@@ -426,9 +435,18 @@ Experimental: the "brain" lives in an external Python service; Unreal only runs 
 
 - Online providers, Meshy and Seedance are tested against the mock server only: API formats still to be confirmed with a real key.
 - No PDF locally (export to text); no local video or 3D.
+- Agent: it only writes in levels under the allowed roots (widen them in the project rules for your real levels); each write is its own transaction (Ctrl+Z undoes one step at a time); with a large local model partly in RAM, one step can take several minutes.
 - Local images: one process per image, the image model is reloaded for each generation.
 - The setup assistant's VRAM estimate uses `nvidia-smi`: on an AMD or Intel card it reports CPU, while at load time the Vulkan build does see the card. The Vulkan build has only been tried on an NVIDIA card.
 - Cache read cost is estimated at 10 % of the input price, whatever the model.
+
+### Update, clean, uninstall
+
+- **Update the plugin**: replace the `UEAssist` folder with the one of a new [Release](https://github.com/busy-work0/UE-Assist/releases) (or `git pull` and rebuild).
+- **Update the engines**: `Assistant > Mettre à jour llama.cpp`, or `Tools\Get-LlamaCpp.ps1 -Tag latest` and `Tools\Get-StableDiffusionCpp.ps1 -Tag latest`.
+- **Plugin data in a project**: `Saved/UE_ASSIST` (tasks, logs, code backups, generated images) and `UE_ASSIST/` (project memory, providers, asset provenance). Imported assets are under `<root>/Generated`.
+- **Uninstall**: disable the plugin, delete `Plugins/UEAssist`, then the folders above if you wish. API keys stay in the Windows Credential Manager under `UE_ASSIST/<NAME>` (remove them there).
+- **Clean source checkout**: `git clean -fdX` removes build output and downloaded engines; the scripts in `Tools/` reinstall them.
 
 ### Licenses
 
