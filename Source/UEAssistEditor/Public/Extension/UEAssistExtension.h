@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "AI/UEAssistAgent.h"
+#include "Core/UEAssistModelProfile.h"
 #include "Features/IModularFeature.h"
 
 /**
@@ -27,6 +28,8 @@ struct FUEAssistAgentContext
     bool bOnline = false;
     FString ProviderId;
     FString ModelPath;
+    // Local model: facts from the file and calibration results (size, vision, reliability, speed).
+    FUEAssistModelProfile Profile;
     const TArray<FUEAssistAgentStep>* Steps = nullptr;
 };
 
@@ -71,6 +74,8 @@ public:
     virtual TArray<FUEAssistExtensionTool> GetAgentTools() const { return {}; }
     // Agent policy of this extension, or null.
     virtual TSharedPtr<IUEAssistAgentPolicy> GetAgentPolicy() const { return nullptr; }
+    // The official UE Assist Pro module answers true: the panel then shows "Pro" as active.
+    virtual bool IsProModule() const { return false; }
 };
 
 namespace UEAssist::Extensions
@@ -80,4 +85,6 @@ namespace UEAssist::Extensions
     UEASSISTEDITOR_API TSharedRef<IUEAssistAgentPolicy> GetAgentPolicy();
     // "Name 1.2, Other 0.3": shown in the panel and the logs.
     UEASSISTEDITOR_API FString Describe();
+    // "UE Assist Pro 1.0" when a Pro module is loaded, empty otherwise.
+    UEASSISTEDITOR_API FString FindPro();
 }

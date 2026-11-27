@@ -229,6 +229,10 @@ namespace UEAssist::Gguf
             Cursor.Read<uint32>();
             FTensor Tensor;
             Tensor.bRepeating = TensorName.StartsWith(TEXT("blk."));
+            if (Info.TensorRoots.Num() < 32)
+            {
+                Info.TensorRoots.AddUnique(UEAssist::Gguf::TensorRoot(TensorName));
+            }
             Tensor.Offset = Cursor.Read<uint64>();
             Tensors.Add(Tensor);
         }
@@ -243,6 +247,11 @@ namespace UEAssist::Gguf
         Info.Architecture = Strings.FindRef(TEXT("general.architecture"));
         Info.Name = Strings.FindRef(TEXT("general.name"));
         Info.SizeLabel = Strings.FindRef(TEXT("general.size_label"));
+        if (const FString* Template = Strings.Find(TEXT("tokenizer.chat_template")))
+        {
+            Info.bChatTemplate = true;
+            Info.bThinking = Template->Contains(TEXT("<think>")) || Template->Contains(TEXT("enable_thinking")) || Template->Contains(TEXT("reasoning_content"));
+        }
         const FString Arch = Info.Architecture;
         auto GetInt = [&Ints, &Arch](const TCHAR* Suffix) -> int32
         {
@@ -293,6 +302,25 @@ namespace UEAssist::Gguf
             Info.Error = TEXT("GGUF header has no block_count.");
         }
         return Info;
+    }
+
+    FString TensorRoot(const FString& TensorName)
+    {
+        TArray<FString> Parts;
+        TensorName.ParseIntoArray(Parts, TEXT("."), true);
+        if (Parts.Num() == 0)
+        {
+            return FString();
+        }
+        static const TCHAR* const TwoLevel[] = { TEXT("model"), TEXT("v"), TEXT("mm"), TEXT("cond_stage_model"), TEXT("conditioner"), TEXT("text_encoders"), TEXT("transformer") };
+        for (const TCHAR* Prefix : TwoLevel)
+        {
+            if (Parts[0] == Prefix && Parts.Num() > 2)
+            {
+                return Parts[0] + TEXT(".") + Parts[1];
+            }
+        }
+        return Parts[0];
     }
 
     FUEAssistGgufInfo ReadInfo(const FString& Path)

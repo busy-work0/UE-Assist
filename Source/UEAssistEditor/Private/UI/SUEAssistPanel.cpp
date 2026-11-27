@@ -5,6 +5,11 @@
 #include "AI/UEAssistLlamaBuilds.h"
 #include "Core/UEAssistAttachments.h"
 #include "Core/UEAssistGguf.h"
+#include "Core/UEAssistModelLibrary.h"
+#include "Extension/UEAssistExtension.h"
+#include "Misc/MessageDialog.h"
+#include "Widgets/Input/SHyperlink.h"
+#include "Widgets/SWindow.h"
 #include "Core/UEAssistTuning.h"
 #include "DesktopPlatformModule.h"
 #include "Framework/Application/SlateApplication.h"
@@ -129,6 +134,10 @@ void SUEAssistPanel::Construct(const FArguments& InArgs)
                 [
                     MakeButton(LOCTEXT("Rules", "Règles du projet"), LOCTEXT("RulesTip", "Jeu de règles, racines autorisées, confirmations, accès en ligne, règles transmises à l'IA (partagées avec l'équipe)."), FOnClicked::CreateSP(this, &SUEAssistPanel::OnOpenSettings, FName(TEXT("UE Assist Rules"))))
                 ]
+                + SHorizontalBox::Slot().AutoWidth().Padding(4, 0, 0, 0)
+                [
+                    MakeButton(LOCTEXT("About", "?"), LOCTEXT("AboutTip", "À propos : version, licence, extensions chargées, UE Assist Pro."), FOnClicked::CreateSP(this, &SUEAssistPanel::OnAboutClicked))
+                ]
             ]
 
             + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
@@ -192,6 +201,10 @@ void SUEAssistPanel::Construct(const FArguments& InArgs)
                             RefreshStatusLines();
                         }
                     }, &ModelCombo)
+                ]
+                + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 4, 0)
+                [
+                    MakeButton(LOCTEXT("ImportModels", "Importer..."), LOCTEXT("ImportModelsTip", "Choisir un dossier : chaque modèle est reconnu par son contenu (texte, vision, image, VAE, encodeurs) et rangé avec ses composants."), FOnClicked::CreateSP(this, &SUEAssistPanel::OnImportModelsClicked))
                 ]
                 + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 14, 0)
                 [
@@ -1143,6 +1156,93 @@ FReply SUEAssistPanel::OnBrowseModelClicked()
     }
     StatusMessage = TEXT("Modèle choisi : ") + File;
     RefreshStatusLines();
+    return FReply::Handled();
+}
+
+FReply SUEAssistPanel::OnImportModelsClicked()
+{
+    IDesktopPlatform* DesktopPlatform = FDesktopPlatformModule::Get();
+    UUEAssistSettings* Settings = GetMutableDefault<UUEAssistSettings>();
+    const FString CurrentModel = Settings->GetMainModel();
+    const FString StartDir = CurrentModel.IsEmpty() ? Settings->ModelsRootPath.Path : FPaths::GetPath(CurrentModel);
+    FString Folder;
+    if (!DesktopPlatform || !DesktopPlatform->OpenDirectoryDialog(FSlateApplication::Get().FindBestParentWindowHandleForDialogs(AsShared()),
+        TEXT("Dossier de modèles à importer"), StartDir, Folder))
+    {
+        return FReply::Handled();
+    }
+    // Headers only (a few MB at most per file): fast even on large folders.
+    const FUEAssistModelImport Import = UEAssist::ModelLibrary::ScanFolder(Folder);
+    if (Import.TextModels.IsEmpty() && !Import.HasImageSetup())
+    {
+        StatusMessage = TEXT("Import : ") + Import.Describe();
+        return FReply::Handled();
+    }
+    const FText Message = FText::FromString(Import.Describe()
+        + (Import.HasImageSetup() ? TEXT("\n\nLa configuration image actuelle sera remplacée.") : TEXT(""))
+        + TEXT("\n\nImporter ?"));
+    if (FMessageDialog::Open(EAppMsgType::YesNo, Message, LOCTEXT("ImportTitle", "Importer des modèles")) != EAppReturnType::Yes)
+    {
+        return FReply::Handled();
+    }
+    UEAssist::ModelLibrary::Apply(Import, *Settings);
+    Settings->SaveConfig();
+    RefreshModelOptions();
+    if (ModelCombo.IsValid())
+    {
+        ModelCombo->RefreshOptions();
+        ModelCombo->SetSelectedItem(SelectedModel);
+    }
+    StatusMessage = FString::Printf(TEXT("Import : %d modèle(s) de texte%s."), Import.TextModels.Num(), Import.HasImageSetup() ? TEXT(", génération d'image configurée") : TEXT(""));
+    RefreshStatusLines();
+    return FReply::Handled();
+}
+
+FReply SUEAssistPanel::OnAboutClicked()
+{
+    static const FString RepoUrl = TEXT("https://github.com/busy-work0/UE-Assist");
+    const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(TEXT("UEAssist"));
+    const FString Version = Plugin.IsValid() ? Plugin->GetDescriptor().VersionName : FString(TEXT("?"));
+    const FString Pro = UEAssist::Extensions::FindPro();
+    const FString Extensions = UEAssist::Extensions::Describe();
+
+    auto Line = [](const FString& Text, bool bBold = false)
+    {
+        return SNew(STextBlock).Text(FText::FromString(Text)).AutoWrapText(true)
+            .Font(bBold ? FAppStyle::GetFontStyle("HeadingExtraSmall") : FAppStyle::GetFontStyle("NormalText"));
+    };
+    auto Link = [](const FString& Text, const FString& Url)
+    {
+        return SNew(SHyperlink).Text(FText::FromString(Text)).OnNavigate_Lambda([Url]() { FPlatformProcess::LaunchURL(*Url, nullptr, nullptr); });
+    };
+
+    TSharedRef<SWindow> Window = SNew(SWindow)
+        .Title(LOCTEXT("AboutWindow", "À propos de UE Assist"))
+        .ClientSize(FVector2D(460.0f, 300.0f))
+        .SupportsMaximize(false)
+        .SupportsMinimize(false)
+        .SizingRule(ESizingRule::FixedSize)
+        [
+            SNew(SBorder).Padding(14.0f)
+            [
+                SNew(SVerticalBox)
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6) [ Line(TEXT("UE Assist ") + Version, true) ]
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 2) [ Line(TEXT("Licence MIT, gratuit et open source.")) ]
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 2) [ Line(TEXT("Développé par busy-work0, avec l'assistance de Claude (Anthropic).")) ]
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 10) [ Link(TEXT("Code source, aide et retours (GitHub)"), RepoUrl) ]
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 2)
+                [ Line(Extensions.IsEmpty() ? FString(TEXT("Extensions : aucune.")) : TEXT("Extensions : ") + Extensions) ]
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 2)
+                [
+                    Line(Pro.IsEmpty()
+                        ? FString(TEXT("UE Assist Pro : pas installé. Module payant prévu (achat unique, sur Fab) : agent avancé et outils de studio, en plus de ce plugin qui reste complet et gratuit."))
+                        : TEXT("UE Assist Pro : actif (") + Pro + TEXT(")."))
+                ]
+                + SVerticalBox::Slot().AutoHeight()
+                [ Link(TEXT("Feuille de route"), RepoUrl + TEXT("#roadmap-and-pro-version-planned")) ]
+            ]
+        ];
+    FSlateApplication::Get().AddWindowAsNativeChild(Window, FSlateApplication::Get().FindWidgetWindow(AsShared()).ToSharedRef());
     return FReply::Handled();
 }
 

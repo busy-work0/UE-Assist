@@ -862,6 +862,10 @@ void FAgentOrchestrator::RunAgentStep(uint64 RunId)
     AgentContext.bOnline = Run.Route.Engine == EUEAssistEngine::Online;
     AgentContext.ProviderId = Run.Route.ProviderId;
     AgentContext.ModelPath = AgentContext.bOnline ? FString() : GetDefault<UUEAssistSettings>()->GetMainModel();
+    if (!AgentContext.ModelPath.IsEmpty())
+    {
+        AgentContext.Profile = UEAssist::ModelProfiles::Get(AgentContext.ModelPath);
+    }
     AgentContext.Steps = &Run.AgentSteps;
     const int32 MaxSteps = FMath::Clamp(Run.AgentPolicy->GetMaxSteps(AgentContext, GetDefault<UUEAssistSettings>()->AgentMaxSteps), 2, 100);
     const TArray<FUEAssistAgentToolSpec> Selected = Run.AgentPolicy->SelectTools(AgentContext, Run.AgentTools->GetSpecs());

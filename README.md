@@ -6,7 +6,7 @@ Plugin **Editor** pour Unreal Engine 5.8 : un assistant IA qui pilote l'éditeur
 
 An **Editor** plugin for Unreal Engine 5.8: an AI assistant that drives the editor from a single panel. Chat with memory and attachments, **local** models by default (text, code, vision, images), optional **online** providers.
 
-> Pré-alpha / pre-alpha (0.7.0) · Windows x64 · Unreal Engine 5.8 · [MIT](LICENSE)
+> Pré-alpha / pre-alpha (0.8.0) · Windows x64 · Unreal Engine 5.8 · [MIT](LICENSE)
 
 ---
 
@@ -52,7 +52,7 @@ An **Editor** plugin for Unreal Engine 5.8: an AI assistant that drives the edit
    - stable-diffusion.cpp (optionnel, images locales) : Vulkan par défaut (environ 90 Mo) ; `-Build cuda` pour la version CUDA, plus rapide sur NVIDIA (environ 1 Go).
 3. Ouvrir le projet : Unreal propose de compiler le plugin. Il active aussi `Python Editor Script Plugin` et `Toolset Registry`.
    Sur une machine avec 16 Go de RAM, limiter UBT à 2 compilations parallèles (`%APPDATA%\Unreal Engine\UnrealBuildTool\BuildConfiguration.xml`).
-4. Au premier lancement, **l'assistant de configuration** s'ouvre (aussi via le bouton `Assistant`) : GPU, RAM, llama.cpp, choix du modèle (avec une estimation « tient dans la VRAM ») et test optionnel, jeu de règles (**Prudent**, **Standard** ou **Libre**), dossier où l'IA peut écrire, autorisation des fournisseurs en ligne. Boutons `Mettre à jour llama.cpp` et `Installer la génération d'images`.
+4. Au premier lancement, **l'assistant de configuration** s'ouvre (aussi via le bouton `Assistant`) : GPU, RAM, llama.cpp, choix du modèle (avec une estimation « tient dans la VRAM ») et étalonnage optionnel, jeu de règles (**Prudent**, **Standard** ou **Libre**), dossier où l'IA peut écrire, autorisation des fournisseurs en ligne. Boutons `Mettre à jour llama.cpp` et `Installer la génération d'images`.
 5. Ouvrir **Tools > UE Assist**. Pour essayer les actions Unreal sans risque : bouton `Niveau bac à sable`.
 
 Pour utiliser le plugin dans plusieurs projets sans le recopier, le placer dans `Engine/Plugins/`.
@@ -64,7 +64,8 @@ Pour utiliser le plugin dans plusieurs projets sans le recopier, le placer dans 
 | **Moteur** | `Local`, `En ligne` (bloqué tant que le projet ne l'autorise pas), `Auto (scores)` si activé |
 | **Type** | `Texte / Code` (chat), `Agent (outils)`, `Actions Unreal`, `Script Python`, `Code C++`, `Image`, `Vidéo`, `Modèle 3D` |
 | **Rôle** (local, texte) | `Auto`, `Planificateur`, `Codeur`, `Équipe locale` (plan puis code, même modèle) |
-| **Modèle / Profil** | modèle GGUF actif (`[vision]` s'il a un projecteur ; `Parcourir...` pour un fichier n'importe où) ; profil `Rapide`, `Équilibré` ou `Qualité` |
+| **Modèle / Profil** | modèle GGUF actif (`[vision]` s'il a un projecteur) ; `Importer...` pour un dossier de modèles, `Parcourir...` pour un fichier n'importe où ; profil `Rapide`, `Équilibré` ou `Qualité` |
+| `?` | à propos : version, licence, extensions chargées, état d'UE Assist Pro |
 | `Joindre...` / `Retirer` | pièces jointes du prochain message |
 | `Nouvelle conversation` | le modèle oublie les échanges précédents (ils restent dans l'Historique) |
 | `LANCER` / `AJOUTER À LA FILE` | envoie le message, ou le met en file si une tâche tourne |
@@ -114,6 +115,10 @@ Avec un petit modèle local, l'agent se trompe plus souvent d'outil : un modèle
 - en un seul fichier (`.safetensors`, `.gguf`, `.ckpt`) : Stable Diffusion 1.x/2.x, SDXL, SD-Turbo, SDXL-Turbo ;
 - en plusieurs fichiers (section *Avancé* : modèle de diffusion, VAE, encodeurs CLIP-L / T5-XXL / LLM) : SD3.5, Flux, Chroma, Qwen-Image, Z-Image...
 - Taille, étapes et CFG se règlent au même endroit (SD-Turbo : 512x512, 4 étapes, CFG 1). Chaque image est importée en texture `T_AI_*` sous `<racine>/Generated/Images` et tracée dans `UE_ASSIST/ai_assets.json`.
+
+**Importer un dossier** (`Importer...`) : chaque fichier est reconnu par son **contenu** (noms des tenseurs), pas par son nom : modèle de texte, projecteur vision, modèle image complet (SD/SDXL), modèle de diffusion (Flux, SD3, Qwen-Image, Z-Image), VAE, encodeurs CLIP-L / T5 / LLM. Le plugin range chaque modèle avec ses composants (le projecteur du même dossier, les fichiers d'un modèle image), montre le résultat, puis remplit les réglages après confirmation : taille, étapes et CFG adaptés à la famille (Turbo, Lightning, Schnell : 4 étapes, CFG 1). Seuls les en-têtes sont lus (quelques Mo au plus par fichier).
+
+**Étalonnage** (`Assistant > Étalonner le modèle`) : trois petits tests d'agent sur le vrai modèle (format de réponse, choix d'outil avec ses arguments, réponse finale), sans rien exécuter dans Unreal. La fiabilité est estimée par la règle de Laplace, (réussites + 1) / (essais + 2), qui ne conclut jamais 0 % ou 100 % sur trois essais ; la vitesse est mesurée. Le profil (taille, vision, raisonnement, contexte, fiabilité, vitesse) est gardé pour ce fichier sur ce PC (dossier utilisateur, hors projet) et oublié si le fichier change. L'agent et les extensions le reçoivent à chaque étape.
 
 **Qualité des petits modèles** : un modèle sous 7B charge et répond, mais rate plus souvent les plans, scripts et code. Le panneau le signale ; solutions : un modèle de 7B ou plus, le moteur `En ligne`, ou *Réglages > Équipe > Escalade automatique en ligne* (la même demande repart en ligne quand le local échoue, si le projet l'autorise et qu'une clé est configurée).
 
@@ -192,7 +197,7 @@ Ces outils sont enregistrés dans le Toolset Registry sous le nom `UEAssist`. To
 
 ```
 Tools\run_tests.ps1 -Project <x.uproject>                          # unitaires + fournisseurs simulés (sans modèle ni réseau)
-Tools\run_tests.ps1 -Project <x.uproject> -Model <modèle.gguf>     # + vrai modèle local : plan, texte, chat avec mémoire, vision, agent, boucle Python
+Tools\run_tests.ps1 -Project <x.uproject> -Model <modèle.gguf>     # + vrai modèle local : plan, texte, chat avec mémoire, vision, agent, étalonnage, boucle Python
 Tools\run_tests.ps1 -Project <x.uproject> -ImageModel <sd.gguf>    # + génération d'image locale importée en texture
 Tools\run_cpp_loop_test.ps1 -Project <x.uproject> -Model ...       # boucle C++ par compilation hors éditeur
 Tools\run_live_coding_test.ps1 -Project <x.uproject> -Model ...    # boucle C++ par Live Coding
@@ -235,13 +240,13 @@ Un autre plugin peut ajouter des outils à l'agent ou fournir sa propre politiqu
 IModularFeatures::Get().RegisterModularFeature(IUEAssistExtension::GetModularFeatureName(), &MyExtension);
 ```
 
-Les outils d'écriture d'une extension passent toujours par la sécurité d'UE Assist (règles du projet, confirmation, transaction annulable) ; une extension ne peut ni remplacer un outil intégré ni contourner les règles.
+Les outils d'écriture d'une extension passent toujours par la sécurité d'UE Assist (règles du projet, confirmation, transaction annulable) ; une extension ne peut ni remplacer un outil intégré ni contourner les règles. La politique d'agent reçoit le profil du modèle local (`FUEAssistAgentContext::Profile`) pour s'adapter à sa taille et à sa fiabilité mesurée.
 
 ### Feuille de route et version Pro (prévue)
 
 UE Assist restera gratuit et open source. Prévu pour la version publique :
-- **0.8** : API d'extension (faite), profils de modèles avec étalonnage automatique, bibliothèque de modèles qui regroupe chaque modèle avec ses composants (projecteur vision, modèle brouillon, fichiers d'un modèle image).
-- **0.9** : agent qui s'adapte à chaque modèle (choix des outils selon la demande, vérification après écriture, apprentissage de la fiabilité), accélération par décodage spéculatif.
+- **0.8** (faite) : API d'extension, profils de modèles avec étalonnage, import d'un dossier de modèles qui range chaque modèle avec ses composants, rubrique « À propos » avec détection du module Pro.
+- **0.9** : agent qui s'adapte à chaque modèle (choix des outils selon la demande, vérification après écriture, apprentissage de la fiabilité), accélération par décodage spéculatif (modèle brouillon associé automatiquement).
 - **1.0** : interface revue (confirmations dans le chat, annulation de toute une tâche), version stable.
 
 Une **version Pro**, payante, est envisagée pour plus tard : un module séparé qui se branche sur l'API d'extension, avec un moteur d'agent renforcé et des outils pour les studios (graphes Blueprint, matériaux, animation et Sequencer, équipe d'agents, connaissance de tout le projet, connecteurs de studio, support prioritaire). Rien de ce qui est gratuit aujourd'hui ne deviendra payant. Les retours sur la version publique (Issues, Discussions) guident les deux.
@@ -312,7 +317,7 @@ The editor UI is in French.
    - stable-diffusion.cpp (optional, local images): Vulkan by default (about 90 MB); `-Build cuda` for the CUDA build, faster on NVIDIA (about 1 GB).
 3. Open the project: Unreal offers to build the plugin. It also enables `Python Editor Script Plugin` and `Toolset Registry`.
    On a 16 GB RAM machine, limit UBT to 2 parallel compile actions (`%APPDATA%\Unreal Engine\UnrealBuildTool\BuildConfiguration.xml`).
-4. On first launch, the **setup assistant** opens (also from the `Assistant` button): GPU, RAM, llama.cpp, model choice (with a "fits in VRAM" estimate) and optional test, rule preset (**Prudent**, **Standard** or **Libre**), folder the AI may write to, online providers. Buttons to update llama.cpp and install local image generation.
+4. On first launch, the **setup assistant** opens (also from the `Assistant` button): GPU, RAM, llama.cpp, model choice (with a "fits in VRAM" estimate) and optional calibration, rule preset (**Prudent**, **Standard** or **Libre**), folder the AI may write to, online providers. Buttons to update llama.cpp and install local image generation.
 5. Open **Tools > UE Assist**. To try Unreal actions safely: the `Niveau bac à sable` (sandbox level) button.
 
 To use the plugin in several projects without copying it, put it in `Engine/Plugins/`.
@@ -324,7 +329,8 @@ To use the plugin in several projects without copying it, put it in `Engine/Plug
 | **Moteur** (engine) | `Local`, `En ligne` (online, blocked until the project allows it), `Auto (scores)` when enabled |
 | **Type** | text/code (chat), agent (tools), Unreal actions, Python script, C++ code, image, video, 3D model |
 | **Rôle** (local, text) | auto, planner, coder, local team (plan then code, same model) |
-| **Modèle / Profil** | active GGUF model (`[vision]` when it has a projector; `Parcourir...` to browse anywhere); `Rapide` / `Équilibré` / `Qualité` profile |
+| **Modèle / Profil** | active GGUF model (`[vision]` when it has a projector); `Importer...` for a folder of models, `Parcourir...` for a file anywhere; `Rapide` / `Équilibré` / `Qualité` profile |
+| `?` | about: version, license, loaded extensions, UE Assist Pro status |
 | `Joindre...` / `Retirer` | attachments of the next message |
 | `Nouvelle conversation` | the model forgets earlier exchanges (they stay in the History) |
 | `LANCER` / `AJOUTER À LA FILE` | send the message, or queue it when a task is running |
@@ -374,6 +380,10 @@ With a small local model the agent picks the wrong tool more often: a 14B+ model
 - single file (`.safetensors`, `.gguf`, `.ckpt`): Stable Diffusion 1.x/2.x, SDXL, SD-Turbo, SDXL-Turbo;
 - several files (*Avancé* section: diffusion model, VAE, CLIP-L / T5-XXL / LLM encoders): SD3.5, Flux, Chroma, Qwen-Image, Z-Image...
 - Size, steps and CFG are set in the same place (SD-Turbo: 512x512, 4 steps, CFG 1). Each image is imported as a `T_AI_*` texture under `<root>/Generated/Images` and recorded in `UE_ASSIST/ai_assets.json`.
+
+**Import a folder** (`Importer...`): each file is recognized by its **content** (tensor names), not its name: text model, vision projector, complete image model (SD/SDXL), diffusion model (Flux, SD3, Qwen-Image, Z-Image), VAE, CLIP-L / T5 / LLM encoders. The plugin groups each model with its components (the projector of the same folder, the files of an image model), shows the result, then fills the settings once confirmed: size, steps and CFG matched to the family (Turbo, Lightning, Schnell: 4 steps, CFG 1). Only headers are read (a few MB at most per file).
+
+**Calibration** (`Assistant > Étalonner le modèle`): three short agent probes on the real model (answer format, tool choice with its arguments, final answer), nothing executed in Unreal. Reliability is estimated with Laplace's rule, (passes + 1) / (trials + 2), which never concludes 0% or 100% from three trials; speed is measured. The profile (size, vision, reasoning, context, reliability, speed) is kept for that file on this PC (user folder, outside projects) and dropped when the file changes. The agent and extensions receive it at every step.
 
 **Small models**: a model under 7B loads and answers, but fails plans, scripts and code more often. The panel says so; options: a 7B+ model, the online engine, or *Settings > Équipe > Escalade automatique en ligne* (the same request goes online when the local model fails, if the project allows it and a key is set).
 
@@ -452,7 +462,7 @@ These tools are registered in the Toolset Registry as `UEAssist`. Every write re
 
 ```
 Tools\run_tests.ps1 -Project <x.uproject>                          # unit tests + mock providers (no model, no network)
-Tools\run_tests.ps1 -Project <x.uproject> -Model <model.gguf>      # + real local model: plan, text, chat memory, vision, agent, Python loop
+Tools\run_tests.ps1 -Project <x.uproject> -Model <model.gguf>      # + real local model: plan, text, chat memory, vision, agent, calibration, Python loop
 Tools\run_tests.ps1 -Project <x.uproject> -ImageModel <sd.gguf>    # + local image generation imported as a texture
 Tools\run_cpp_loop_test.ps1 -Project <x.uproject> -Model ...       # C++ loop through an out-of-editor build
 Tools\run_live_coding_test.ps1 -Project <x.uproject> -Model ...    # C++ loop through Live Coding
@@ -495,13 +505,13 @@ Another plugin can add agent tools or provide its own agent policy (tool selecti
 IModularFeatures::Get().RegisterModularFeature(IUEAssistExtension::GetModularFeatureName(), &MyExtension);
 ```
 
-Write tools of an extension always go through UE Assist's safety (project rules, confirmation, undoable transaction); an extension can neither replace a built-in tool nor bypass the rules.
+Write tools of an extension always go through UE Assist's safety (project rules, confirmation, undoable transaction); an extension can neither replace a built-in tool nor bypass the rules. The agent policy receives the local model's profile (`FUEAssistAgentContext::Profile`) to adapt to its size and measured reliability.
 
 ### Roadmap and Pro version (planned)
 
 UE Assist will stay free and open source. Planned for the public version:
-- **0.8**: extension API (done), model profiles with automatic calibration, a model library that groups each model with its components (vision projector, draft model, files of an image model).
-- **0.9**: an agent that adapts to each model (tool selection per request, verification after writes, reliability learning), speculative decoding.
+- **0.8** (done): extension API, model profiles with calibration, import of a folder of models that groups each model with its components, "About" box with Pro module detection.
+- **0.9**: an agent that adapts to each model (tool selection per request, verification after writes, reliability learning), speculative decoding (draft model paired automatically).
 - **1.0**: reworked interface (confirmations in the chat, undo of a whole task), stable version.
 
 A paid **Pro version** is considered for later: a separate module plugged into the extension API, with a stronger agent engine and tools for studios (Blueprint graphs, materials, animation and Sequencer, agent teams, whole-project knowledge, studio connectors, priority support). Nothing that is free today will become paid. Feedback on the public version (Issues, Discussions) guides both.

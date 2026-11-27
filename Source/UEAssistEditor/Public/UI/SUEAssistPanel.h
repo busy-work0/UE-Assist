@@ -73,6 +73,8 @@ private:
     FReply OnKeysClicked();
     FReply OnWizardClicked();
     FReply OnBrowseModelClicked();
+    FReply OnImportModelsClicked();
+    FReply OnAboutClicked();
     FReply OnAttachClicked();
     FReply OnClearAttachmentsClicked();
     FReply OnNewConversationClicked();

@@ -81,4 +81,5 @@ private:
     EUEAssistRulePreset Preset = EUEAssistRulePreset::Standard;
     bool bAllowOnline = false;
     FString TestTaskId;
+    TSharedPtr<class FUEAssistModelCalibrator> Calibrator;
 };

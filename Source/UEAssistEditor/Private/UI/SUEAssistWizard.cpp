@@ -5,6 +5,8 @@
 #include "Core/UEAssistGguf.h"
 #include "Core/UEAssistTuning.h"
 #include "Core/UEAssistProcess.h"
+#include "AI/ProviderRegistry.h"
+#include "AI/UEAssistModelCalibrator.h"
 #include "DesktopPlatformModule.h"
 #include "Modules/ModuleManager.h"
 #include "Runtime/UEAssistConfirm.h"
@@ -348,8 +350,8 @@ void SUEAssistWizard::Construct(const FArguments& InArgs)
                     + SHorizontalBox::Slot().AutoWidth()
                     [
                         SNew(SButton)
-                        .Text(LOCTEXT("TestModel", "Tester le modèle (optionnel)"))
-                        .ToolTipText(LOCTEXT("TestModelTip", "Charge le modèle choisi et mesure la vitesse sur une réponse courte. Le premier chargement peut prendre plusieurs minutes."))
+                        .Text(LOCTEXT("TestModel", "Étalonner le modèle (optionnel)"))
+                        .ToolTipText(LOCTEXT("TestModelTip", "Charge le modèle et lui fait passer trois petits tests d'agent (format, choix d'outil, réponse) : vitesse et fiabilité mesurées, gardées pour ce modèle. Le premier chargement peut prendre plusieurs minutes."))
                         .IsEnabled_Lambda([this]() { return Orchestrator.IsValid() && TestTaskId.IsEmpty() && SelectedModel.IsValid() && !SelectedModel->Path.IsEmpty(); })
                         .OnClicked(this, &SUEAssistWizard::OnTestModel)
                     ]
@@ -643,22 +645,48 @@ FReply SUEAssistWizard::OnTestModel()
     Settings->PerformanceProfile = Profile;
     Settings->SaveConfig();
 
-    FUEAssistTaskSpec Spec;
-    Spec.Prompt = TEXT("Test de l'assistant : réponds uniquement « OK ».");
-    Spec.Engine = EUEAssistEngine::Local;
-    Spec.Route = EUEAssistRoute::Director;
-    TestLine = TEXT("Chargement du modèle et réponse de test...");
-    TWeakPtr<SUEAssistWizard> WeakThis = SharedThis(this);
-    TestTaskId = Orchestrator->Submit(Spec, [WeakThis](const FUEAssistTaskResult& Result)
+    if (Orchestrator->IsBusy())
     {
-        if (const TSharedPtr<SUEAssistWizard> Self = WeakThis.Pin())
+        TestLine = TEXT("Une tâche utilise le modèle : attends sa fin pour étalonner.");
+        return FReply::Handled();
+    }
+    const FUEAssistEditorModule& Module = FModuleManager::GetModuleChecked<FUEAssistEditorModule>(TEXT("UEAssistEditor"));
+    const TSharedPtr<IUEAssistProvider> Provider = Module.GetServices().Providers.IsValid() ? Module.GetServices().Providers->Find(TEXT("local-director")) : nullptr;
+    if (!Provider.IsValid())
+    {
+        TestLine = TEXT("Modèle local indisponible.");
+        return FReply::Handled();
+    }
+    // Calibration: three agent probes on the real model; the profile is kept for this model on this PC.
+    TestTaskId = TEXT("calibration");
+    TestLine = TEXT("Étalonnage : chargement du modèle...");
+    Calibrator = MakeShared<FUEAssistModelCalibrator>();
+    TWeakPtr<SUEAssistWizard> WeakThis = SharedThis(this);
+    Calibrator->Run(Provider.ToSharedRef(), SelectedModel->Path,
+        [WeakThis](const FString& Status)
         {
-            Self->TestTaskId.Reset();
-            Self->TestLine = Result.Response.bSuccess
-                ? FString::Printf(TEXT("OK : réponse en %.1f s, %.1f tokens/s."), Result.Response.DurationSeconds, Result.Response.TokensPerSecond)
-                : TEXT("Échec : ") + Result.Response.Error.Left(300);
-        }
-    });
+            if (const TSharedPtr<SUEAssistWizard> Self = WeakThis.Pin())
+            {
+                Self->TestLine = Status;
+            }
+        },
+        [WeakThis](const FUEAssistModelProfile& Result, const FString& Error)
+        {
+            if (const TSharedPtr<SUEAssistWizard> Self = WeakThis.Pin())
+            {
+                Self->TestTaskId.Reset();
+                if (!Error.IsEmpty())
+                {
+                    Self->TestLine = TEXT("Échec : ") + Error.Left(300);
+                    return;
+                }
+                const double Reliability = Result.AgentReliability();
+                Self->TestLine = FString::Printf(TEXT("%s. %s"), *Result.Describe(),
+                    Reliability >= 0.6 ? TEXT("Bon choix pour l'agent.")
+                    : (Reliability >= 0.35 ? TEXT("Utilisable, mais vérifie ses propositions ; un modèle plus gros serait plus fiable.")
+                    : TEXT("Peu fiable pour l'agent : garde-le pour le chat, ou prends un modèle plus gros / le moteur en ligne.")));
+            }
+        });
     return FReply::Handled();
 }
 

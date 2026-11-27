@@ -34,6 +34,18 @@ namespace UEAssist::Extensions
         return Best.IsValid() ? Best.ToSharedRef() : StaticCastSharedRef<IUEAssistAgentPolicy>(MakeShared<FDefaultAgentPolicy>());
     }
 
+    FString FindPro()
+    {
+        for (const IUEAssistExtension* Extension : GetAll())
+        {
+            if (Extension && Extension->IsProModule())
+            {
+                return (Extension->GetExtensionName() + TEXT(" ") + Extension->GetExtensionVersion()).TrimEnd();
+            }
+        }
+        return FString();
+    }
+
     FString Describe()
     {
         TArray<FString> Parts;
