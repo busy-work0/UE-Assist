@@ -25,8 +25,7 @@
     },
     {
       "Name": "ToolsetRegistry",
-      "Enabled": true,
-      "Optional": true
+      "Enabled": true
     }
   ]
 }

@@ -23,12 +23,16 @@ An **Editor** plugin for Unreal Engine 5.8: an AI assistant that drives the edit
 
 ### Prérequis
 
-- Windows 10/11 x64, Unreal Engine **5.8**, un projet **C++** (pour compiler le plugin) ou une copie dans `Engine/Plugins`.
-- Visual Studio 2022 avec les outils C++ pour Unreal.
+- Windows 10/11 x64, Unreal Engine **5.8** (projet Blueprint ou C++).
+- Pour compiler depuis les sources seulement : un projet **C++** et Visual Studio 2022 avec les outils C++ pour Unreal.
 - Un modèle GGUF (par exemple un modèle 7–9B quantifié en Q4/Q5). Aucun modèle n'est fourni.
 - GPU conseillé : NVIDIA (CUDA), ou toute carte compatible Vulkan (AMD, Intel). Sans GPU, le modèle tourne sur le CPU.
 
 ### Installation
+
+**Version prête à l'emploi (conseillée)** : télécharger `UEAssist-<version>-UE5.8-Win64.zip` dans les [Releases](https://github.com/busy-work0/UE-Assist/releases), l'extraire dans `<Projet>/Plugins/` (on obtient `<Projet>/Plugins/UEAssist/UEAssist.uplugin`), puis passer à l'étape 4. Déjà compilé, llama.cpp inclus, marche aussi avec un projet Blueprint.
+
+**Depuis les sources** :
 
 1. Cloner le dépôt dans le dossier `Plugins` du projet :
    ```
@@ -41,7 +45,7 @@ An **Editor** plugin for Unreal Engine 5.8: an AI assistant that drives the edit
    ```
    Cela installe `ThirdParty/llama.cpp/win64-cuda` (NVIDIA, environ 700 Mo) et `win64-vulkan` (toutes cartes, environ 80 Mo).
    `-Build vulkan` n'installe que Vulkan. Ces fichiers ne sont pas dans le dépôt (trop gros pour Git).
-3. Ouvrir le projet : Unreal propose de compiler le plugin. Il active aussi `Python Editor Script Plugin` et, s'il existe, `Toolset Registry`.
+3. Ouvrir le projet : Unreal propose de compiler le plugin. Il active aussi `Python Editor Script Plugin` et `Toolset Registry`.
    Sur une machine avec 16 Go de RAM, limiter UBT à 2 compilations parallèles (`%APPDATA%\Unreal Engine\UnrealBuildTool\BuildConfiguration.xml`).
 4. Au premier lancement, **l'assistant de configuration** s'ouvre (aussi via le bouton `Assistant` du panneau) :
    détection du GPU, de la RAM et de llama.cpp ; choix du modèle (avec une estimation « tient dans la VRAM ») ; test optionnel du modèle ;
@@ -176,12 +180,16 @@ The editor UI is in French.
 
 ### Requirements
 
-- Windows 10/11 x64, Unreal Engine **5.8**, a **C++** project (to build the plugin) or a copy in `Engine/Plugins`.
-- Visual Studio 2022 with the C++ tools for Unreal.
+- Windows 10/11 x64, Unreal Engine **5.8** (Blueprint or C++ project).
+- To build from source only: a **C++** project and Visual Studio 2022 with the C++ tools for Unreal.
 - A GGUF model (for example a 7–9B model quantized to Q4/Q5). No model is included.
 - Recommended GPU: NVIDIA (CUDA), or any Vulkan card (AMD, Intel). Without a GPU, the model runs on the CPU.
 
 ### Installation
+
+**Ready-to-use build (recommended)**: download `UEAssist-<version>-UE5.8-Win64.zip` from the [Releases](https://github.com/busy-work0/UE-Assist/releases), extract it into `<Project>/Plugins/` (you get `<Project>/Plugins/UEAssist/UEAssist.uplugin`), then go to step 4. Precompiled, llama.cpp included, works with Blueprint projects too.
+
+**From source**:
 
 1. Clone the repository into the project's `Plugins` folder:
    ```
@@ -194,7 +202,7 @@ The editor UI is in French.
    ```
    This installs `ThirdParty/llama.cpp/win64-cuda` (NVIDIA, about 700 MB) and `win64-vulkan` (any GPU, about 80 MB).
    `-Build vulkan` installs Vulkan only. These files are not in the repository (too large for Git).
-3. Open the project: Unreal offers to build the plugin. It also enables `Python Editor Script Plugin` and, when available, `Toolset Registry`.
+3. Open the project: Unreal offers to build the plugin. It also enables `Python Editor Script Plugin` and `Toolset Registry`.
    On a 16 GB RAM machine, limit UBT to 2 parallel compile actions (`%APPDATA%\Unreal Engine\UnrealBuildTool\BuildConfiguration.xml`).
 4. On first launch, the **setup assistant** opens (also from the panel's `Assistant` button):
    it detects the GPU, RAM and llama.cpp; lets you pick a model (with a "fits in VRAM" estimate); optionally tests it;
