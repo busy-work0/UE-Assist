@@ -31,6 +31,10 @@ namespace UEAssist::Reflection
     // Imports the text into the property with the editor change notifications (PreEditChange / PostEditChangeProperty).
     // The caller opens the undo transaction. Fails without changing anything when the text does not parse.
     UEASSISTEDITOR_API bool SetValueText(const FPropertyTarget& Target, const FString& Text, FString& OutError);
+    // Parses Text exactly as SetValueText does (onto a copy of the current value, so a partial struct text only sets its
+    // fields) without changing the object. bOutIdentical: the current value already equals it (FProperty::Identical);
+    // OutExpected: the parsed value in the format of GetValueText. False when the text does not parse.
+    UEASSISTEDITOR_API bool CompareValueText(const FPropertyTarget& Target, const FString& Text, bool& bOutIdentical, FString& OutExpected);
 
     // "Name (Type) = Value" for the editable properties of an object, at most MaxProperties, long values cut.
     UEASSISTEDITOR_API TArray<FString> DescribeProperties(const UObject* Object, int32 MaxProperties, const FString& Filter = FString());

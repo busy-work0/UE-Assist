@@ -130,6 +130,11 @@ void FUEAssistModelCalibrator::Next()
         Profile.bCalibrated = true;
         Profile.TokensPerSecond = SpeedCount > 0 ? SpeedSum / SpeedCount : 0.0;
         Profile.CalibratedAt = FDateTime::UtcNow();
+        // A calibration replaces the calibration counts only: what real tasks taught stays (read now, so a task that
+        // ended during the calibration is kept too; a changed file starts with none).
+        const FUEAssistModelProfile Stored = UEAssist::ModelProfiles::Get(Profile.Path);
+        Profile.RunFormat = Stored.RunFormat;
+        Profile.RunTool = Stored.RunTool;
         UEAssist::ModelProfiles::Store(Profile);
         FDone Done = MoveTemp(OnDone);
         if (Done) { Done(Profile, FString()); }

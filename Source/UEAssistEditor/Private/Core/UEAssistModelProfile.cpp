@@ -27,6 +27,37 @@ namespace
         FString Text;
         return FFileHelper::LoadFileToString(Text, *UEAssist::ModelProfiles::GetStorePath()) ? UEAssist::Json::Parse(Text) : nullptr;
     }
+
+    TSharedRef<FJsonObject> EvidenceToJson(const FUEAssistEvidence& Evidence)
+    {
+        TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
+        Json->SetNumberField(TEXT("passes"), Evidence.Passes);
+        Json->SetNumberField(TEXT("trials"), Evidence.Trials);
+        Json->SetNumberField(TEXT("count"), Evidence.Count);
+        return Json;
+    }
+
+    // Absent in 0.8 profiles: no evidence, the reliability is the calibration's. Damaged values are brought back to
+    // what the update rule allows (0 <= passes <= trials <= 1 / (1 - gamma)), keeping their ratio.
+    void EvidenceFromJson(const TSharedPtr<FJsonObject>& Json, const TCHAR* Field, FUEAssistEvidence& Out)
+    {
+        const TSharedPtr<FJsonObject>* Object = nullptr;
+        if (!Json->TryGetObjectField(Field, Object) || !Object || !Object->IsValid())
+        {
+            return;
+        }
+        double Passes = 0.0;
+        double Trials = 0.0;
+        int32 Count = 0;
+        (*Object)->TryGetNumberField(TEXT("passes"), Passes);
+        (*Object)->TryGetNumberField(TEXT("trials"), Trials);
+        (*Object)->TryGetNumberField(TEXT("count"), Count);
+        const double MaxTrials = 1.0 / (1.0 - UEAssist::Reliability::Forgetting);
+        const double Scale = Trials > MaxTrials ? MaxTrials / Trials : 1.0;
+        Out.Trials = FMath::Clamp(Trials * Scale, 0.0, MaxTrials);
+        Out.Passes = FMath::Clamp(Passes * Scale, 0.0, Out.Trials);
+        Out.Count = FMath::Max(Count, 0);
+    }
 }
 
 FString FUEAssistModelProfile::SizeClass() const
@@ -36,6 +67,12 @@ FString FUEAssistModelProfile::SizeClass() const
         return TEXT("unknown");
     }
     return Billions >= 20.0 ? TEXT("large") : (Billions >= 7.0 ? TEXT("medium") : TEXT("small"));
+}
+
+double FUEAssistModelProfile::AgentReliabilityLowerBound() const
+{
+    using UEAssist::Reliability::LowerBound;
+    return LowerBound(FormatPasses + RunFormat.Passes, FormatTrials + RunFormat.Trials) * LowerBound(ToolPasses + RunTool.Passes, ToolTrials + RunTool.Trials);
 }
 
 FString FUEAssistModelProfile::Describe() const
@@ -54,12 +91,19 @@ FString FUEAssistModelProfile::Describe() const
     }
     if (bCalibrated)
     {
-        Parts.Add(FString::Printf(TEXT("format %d/%d, outils %d/%d, %.1f tok/s, fiabilité agent %.0f %%"),
-            FormatPasses, FormatTrials, ToolPasses, ToolTrials, TokensPerSecond, AgentReliability() * 100.0));
+        Parts.Add(FString::Printf(TEXT("format %d/%d, outils %d/%d, %.1f tok/s"), FormatPasses, FormatTrials, ToolPasses, ToolTrials, TokensPerSecond));
     }
     else
     {
         Parts.Add(TEXT("non étalonné"));
+    }
+    if (RunFormat.Count > 0)
+    {
+        Parts.Add(FString::Printf(TEXT("%d étape(s) réelle(s)"), RunFormat.Count));
+    }
+    if (bCalibrated || RunFormat.Count > 0)
+    {
+        Parts.Add(FString::Printf(TEXT("fiabilité agent %.0f %%"), AgentReliability() * 100.0));
     }
     return FString::Join(Parts, TEXT(", "));
 }
@@ -82,6 +126,8 @@ TSharedRef<FJsonObject> FUEAssistModelProfile::ToJson() const
     Json->SetNumberField(TEXT("tool_passes"), ToolPasses);
     Json->SetNumberField(TEXT("tokens_per_second"), TokensPerSecond);
     Json->SetStringField(TEXT("calibrated_utc"), CalibratedAt.ToIso8601());
+    Json->SetObjectField(TEXT("run_format"), EvidenceToJson(RunFormat));
+    Json->SetObjectField(TEXT("run_tool"), EvidenceToJson(RunTool));
     return Json;
 }
 
@@ -111,6 +157,8 @@ bool FUEAssistModelProfile::FromJson(const TSharedPtr<FJsonObject>& Json, FUEAss
     {
         FDateTime::ParseIso8601(*Date, Out.CalibratedAt);
     }
+    EvidenceFromJson(Json, TEXT("run_format"), Out.RunFormat);
+    EvidenceFromJson(Json, TEXT("run_tool"), Out.RunTool);
     return true;
 }
 
@@ -172,6 +220,35 @@ namespace UEAssist::ModelProfiles
             Root = MakeShared<FJsonObject>();
         }
         Root->SetObjectField(Key(Profile.Path), Profile.ToJson());
-        FFileHelper::SaveStringToFile(UEAssist::Json::Serialize(Root.ToSharedRef()), *GetStorePath(), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+        // Written after every local agent task: atomically, so a crash mid-write cannot truncate the store.
+        UEAssist::Json::SaveFile(GetStorePath(), Root.ToSharedRef());
+    }
+
+    void Learn(FUEAssistModelProfile& Profile, const FUEAssistEvidence& Format, const FUEAssistEvidence& Tool)
+    {
+        UEAssist::Reliability::Merge(Profile.RunFormat, Format);
+        UEAssist::Reliability::Merge(Profile.RunTool, Tool);
+    }
+
+    bool RecordRun(const FUEAssistModelProfile& Snapshot, const FUEAssistEvidence& Format, const FUEAssistEvidence& Tool, FUEAssistModelProfile* OutProfile)
+    {
+        if (Snapshot.Path.IsEmpty() || Snapshot.FileSize <= 0 || Format.Count + Tool.Count == 0)
+        {
+            return false;
+        }
+        // The stored profile is read again: it is the reference, the snapshot only identifies the file.
+        FUEAssistModelProfile Profile = Get(Snapshot.Path);
+        if (Profile.FileSize != Snapshot.FileSize)
+        {
+            // Replaced during the task: these steps were made by the old file.
+            return false;
+        }
+        Learn(Profile, Format, Tool);
+        Store(Profile);
+        if (OutProfile)
+        {
+            *OutProfile = Profile;
+        }
+        return true;
     }
 }

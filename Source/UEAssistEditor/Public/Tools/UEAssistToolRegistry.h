@@ -31,6 +31,7 @@ struct FUEAssistToolParam
 };
 
 struct FUEAssistActionContext;
+class AActor;
 
 /** A tool is declared once; its JSON schema, prompt catalog and manifest are generated from this definition. */
 struct FUEAssistToolDef
@@ -92,6 +93,9 @@ public:
 
     bool CheckLevelWriteAccess(FString& OutReason) const;
     static bool IsInsideAllowedRoots(const FString& PackageName, const TArray<FString>& Roots);
+    // Actor created by UE Assist: tag UE_ASSIST, or the UE_ASSIST folder (or a subfolder). Exactly what clear_ai_actors
+    // deletes and what the agent's read-back counts.
+    static bool IsAIActor(const AActor* Actor);
     static FString PermissionName(EUEAssistPermission Permission);
 
 private:

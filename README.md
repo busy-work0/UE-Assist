@@ -6,11 +6,20 @@ Plugin **Editor** pour Unreal Engine 5.8 : un assistant IA qui pilote l'éditeur
 
 An **Editor** plugin for Unreal Engine 5.8: an AI assistant that drives the editor from a single panel. Chat with memory and attachments, **local** models by default (text, code, vision, images), optional **online** providers.
 
-> Pré-alpha / pre-alpha (0.8.0) · Windows x64 · Unreal Engine 5.8 · [MIT](LICENSE)
+> Pré-alpha / pre-alpha (0.9.0) · Windows x64 · Unreal Engine 5.8 · [MIT](LICENSE)
 
 ---
 
 ## Français
+
+### Nouveautés de la 0.9 (en bref)
+
+- **L'agent s'adapte à ton modèle** : avec un petit modèle local, il ne voit que les outils utiles à ta demande, pour moins se tromper d'outil. Rien à régler.
+- **Chaque modification est relue** : le résultat de chaque outil d'écriture se termine par `Vérifié`, `Écart` ou `Non vérifiable`. Un écart n'annule rien : Ctrl+Z fonctionne toujours.
+- **Le plugin apprend ton modèle** : chaque tâche agent met à jour sa fiabilité mesurée, tout seul.
+- **Réponses plus rapides (décodage spéculatif)**, seulement si ton modèle tient **entièrement** dans la mémoire de la carte graphique, sans la vision, et qu'un petit modèle de la même famille est dans le même dossier (ex. Qwen2.5-0.5B à côté de Qwen2.5-14B). Le texte produit reste exactement le même. Sinon rien ne change. Désactivable : *Local > Avancé*.
+
+Détails : [Mode agent](#mode-agent) et [Mémoire : GPU, RAM et disque](#mémoire--gpu-ram-et-disque).
 
 ### Ce que fait le plugin
 
@@ -99,9 +108,11 @@ En `Agent (outils)`, la demande devient un objectif : le modèle choisit un outi
 Le moteur de l'agent est conçu pour rester fiable avec un modèle local :
 - chaque réponse est un JSON **contraint par un schéma** (une variante par outil, arguments fermés) : le modèle ne peut ni inventer un outil ni oublier un argument ;
 - la mémoire de travail tient dans le contexte : les réflexions et appels sont gardés en entier, les résultats se partagent le reste par **remplissage (water-filling) avec un poids λ^âge** (λ = 0,7), les plus récents gardant le plus de détails ;
-- un appel identique à un précédent (similarité de Jaccard ≥ 0,9 sur ses arguments normalisés) n'est pas relancé ; trois échecs ou répétitions de suite, ou la dernière étape, forcent la réponse finale.
+- un appel identique à un précédent (similarité de Jaccard ≥ 0,9 sur ses arguments normalisés) n'est pas relancé ; trois échecs ou répétitions de suite, ou la dernière étape, forcent la réponse finale ;
+- **choix des outils** : avec un modèle local faible, l'agent ne voit que les outils utiles à la demande, classés par **BM25** (nom, description et arguments de chaque outil, en français comme en anglais). Leur nombre suit la fiabilité mesurée p du modèle (modèle de choix de Luce) : k = N × cote(p) / cote(0,75), avec cote(p) = p / (1 − p), et au moins 6. Les outils déjà appelés ou cités restent visibles, et la liste ne fait que s'agrandir pendant une tâche. Le moteur en ligne et les modèles de 20B ou plus gardent tous les outils ;
+- **chaque écriture est relue**, sans appel de modèle : le résultat se termine par `Vérifié : ...`, `Écart : demandé 8, lu 3.14 (...)` ou `Non vérifiable : ...` (Python, commandes console). Propriétés comparées nombre par nombre (tolérance relative 10⁻⁴), rotations par l'angle entre quaternions, acteurs créés recomptés, suppression contrôlée sur l'acteur lui-même. Le modèle peut ainsi se corriger ; un écart n'est jamais compté comme un échec (l'écriture reste faite et annulable).
 
-Avec un petit modèle local, l'agent se trompe plus souvent d'outil : un modèle de 14B ou plus, ou le moteur en ligne, donne de bien meilleurs résultats.
+Avec un petit modèle local, l'agent se trompe plus souvent d'outil, même avec ces garde-fous : un modèle de 14B ou plus, ou le moteur en ligne, donne de bien meilleurs résultats.
 
 ### Modèles compatibles
 
@@ -119,6 +130,8 @@ Avec un petit modèle local, l'agent se trompe plus souvent d'outil : un modèle
 **Importer un dossier** (`Importer...`) : chaque fichier est reconnu par son **contenu** (noms des tenseurs), pas par son nom : modèle de texte, projecteur vision, modèle image complet (SD/SDXL), modèle de diffusion (Flux, SD3, Qwen-Image, Z-Image), VAE, encodeurs CLIP-L / T5 / LLM. Le plugin range chaque modèle avec ses composants (le projecteur du même dossier, les fichiers d'un modèle image), montre le résultat, puis remplit les réglages après confirmation : taille, étapes et CFG adaptés à la famille (Turbo, Lightning, Schnell : 4 étapes, CFG 1). Seuls les en-têtes sont lus (quelques Mo au plus par fichier).
 
 **Étalonnage** (`Assistant > Étalonner le modèle`) : trois petits tests d'agent sur le vrai modèle (format de réponse, choix d'outil avec ses arguments, réponse finale), sans rien exécuter dans Unreal. La fiabilité est estimée par la règle de Laplace, (réussites + 1) / (essais + 2), qui ne conclut jamais 0 % ou 100 % sur trois essais ; la vitesse est mesurée. Le profil (taille, vision, raisonnement, contexte, fiabilité, vitesse) est gardé pour ce fichier sur ce PC (dossier utilisateur, hors projet) et oublié si le fichier change. L'agent et les extensions le reçoivent à chaque étape.
+
+**Apprentissage en usage réel** (automatique) : chaque tâche agent sur un modèle local affine son profil. Chaque réponse compte comme un essai de *format* (étape JSON valide), chaque appel d'outil comme un essai d'*outil* (sans erreur, pas une répétition, et « Vérifié » quand une relecture a eu lieu). Un refus de ta part ou un niveau non modifiable ne compte pas contre le modèle. L'estimation reste (réussites + 1) / (essais + 2), mais les essais s'oublient avec un facteur 0,98 par observation : la mémoire équivaut à 50 essais, donc une mise à jour de llama.cpp ou un changement de réglages se voit en quelques tâches. Le profil est enregistré une fois, à la fin de chaque tâche ; un nouvel étalonnage ne l'efface pas.
 
 **Qualité des petits modèles** : un modèle sous 7B charge et répond, mais rate plus souvent les plans, scripts et code. Le panneau le signale ; solutions : un modèle de 7B ou plus, le moteur `En ligne`, ou *Réglages > Équipe > Escalade automatique en ligne* (la même demande repart en ligne quand le local échoue, si le projet l'autorise et qu'une clé est configurée).
 
@@ -143,6 +156,8 @@ threads     = coeurs physiques - 2
 - Profil `Rapide` (contexte 4096, cache KV q8_0, flash attention) pour les petits PC ; MoE : option `--n-cpu-moe` conseillée.
 - Le modèle est déchargé pendant Play In Editor, et avant une génération d'image locale (réglage), puis rechargé à la demande suivante.
 - Images locales : stable-diffusion.cpp place les poids sur le GPU, puis en RAM, puis sur le disque selon la mémoire libre. Si la mémoire manque quand même, le plugin réessaie tout seul, de plus en plus lentement : poids en RAM, puis encodeurs et VAE sur le CPU, puis tout sur le CPU ; le niveau qui a marché est réutilisé ensuite. La durée de la génération précédente est affichée comme estimation.
+
+**Décodage spéculatif** (automatique, *Local > Avancé > Décodage spéculatif* pour le désactiver) : quand le modèle tient **entièrement** en VRAM, le plugin cherche dans son dossier (et les modèles récents) un petit modèle du **même vocabulaire** et d'au plus 1/8 des paramètres (ex. Qwen2.5-0.5B pour Qwen2.5-14B). Ce « brouillon » propose g tokens que le grand modèle vérifie en un seul passage : le texte est exactement le sien, mais il arrive plus vite. Avec a l'acceptation d'un token et c le coût relatif du brouillon, une étape produit E = (1 − a^(g+1)) / (1 − a) tokens pour un coût 1 + g·c ; le plugin prend le g qui maximise E / (1 + g·c), en partant de a = 0,6 puis de l'acceptation mesurée. Il n'est activé que si le gain attendu dépasse ×1,2 et s'il tient en VRAM **à côté du modèle entier** (le modèle ne perd jamais une couche), jamais avec la vision. Si llama-server le refuse, le modèle est relancé sans lui.
 
 ### Jeux de règles
 
@@ -240,13 +255,15 @@ Un autre plugin peut ajouter des outils à l'agent ou fournir sa propre politiqu
 IModularFeatures::Get().RegisterModularFeature(IUEAssistExtension::GetModularFeatureName(), &MyExtension);
 ```
 
-Les outils d'écriture d'une extension passent toujours par la sécurité d'UE Assist (règles du projet, confirmation, transaction annulable) ; une extension ne peut ni remplacer un outil intégré ni contourner les règles. La politique d'agent reçoit le profil du modèle local (`FUEAssistAgentContext::Profile`) pour s'adapter à sa taille et à sa fiabilité mesurée.
+Les outils d'écriture d'une extension passent toujours par la sécurité d'UE Assist (règles du projet, confirmation, transaction annulable) ; une extension ne peut ni remplacer un outil intégré ni contourner les règles. La politique d'agent reçoit le profil du modèle local (`FUEAssistAgentContext::Profile`) pour s'adapter à sa taille et à sa fiabilité mesurée. Sans extension, la politique intégrée choisit les outils comme décrit plus haut ; une politique d'extension peut réutiliser ce classement (`UEAssist::ToolRanking::Select` et `ToolBudget`, `Source/UEAssistEditor/Public/AI/UEAssistToolRanking.h`).
+
+Un outil d'écriture d'extension peut fournir `Verify` (relecture après écriture, avec les comparaisons de `UEAssist::Verify`, `Source/UEAssistEditor/Public/Tools/UEAssistVerify.h`) : son verdict termine le résultat. Sans lui, l'écriture compte comme non vérifiable.
 
 ### Feuille de route et version Pro (prévue)
 
 UE Assist restera gratuit et open source. Prévu pour la version publique :
 - **0.8** (faite) : API d'extension, profils de modèles avec étalonnage, import d'un dossier de modèles qui range chaque modèle avec ses composants, rubrique « À propos » avec détection du module Pro.
-- **0.9** : agent qui s'adapte à chaque modèle (choix des outils selon la demande, vérification après écriture, apprentissage de la fiabilité), accélération par décodage spéculatif (modèle brouillon associé automatiquement).
+- **0.9** (faite) : agent qui s'adapte à chaque modèle (choix des outils selon la demande, vérification après chaque écriture, apprentissage de la fiabilité), décodage spéculatif avec un modèle brouillon trouvé automatiquement.
 - **1.0** : interface revue (confirmations dans le chat, annulation de toute une tâche), version stable.
 
 Une **version Pro**, payante, est envisagée pour plus tard : un module séparé qui se branche sur l'API d'extension, avec un moteur d'agent renforcé et des outils pour les studios (graphes Blueprint, matériaux, animation et Sequencer, équipe d'agents, connaissance de tout le projet, connecteurs de studio, support prioritaire). Rien de ce qui est gratuit aujourd'hui ne deviendra payant. Les retours sur la version publique (Issues, Discussions) guident les deux.
@@ -274,6 +291,15 @@ UE Assist est conçu et dirigé par **busy-work0**. Une grande partie du code a 
 ---
 
 ## English
+
+### What's new in 0.9 (in short)
+
+- **The agent adapts to your model**: with a small local model it only sees the tools that fit your request, so it picks the wrong tool less often. Nothing to set.
+- **Every change is read back**: each write tool result ends with `Vérifié`, `Écart` or `Non vérifiable` (verified, mismatch, not verifiable). A mismatch undoes nothing: Ctrl+Z still works.
+- **The plugin learns your model**: every agent task updates its measured reliability, on its own.
+- **Faster answers (speculative decoding)**, only when your model fits **entirely** in graphics memory, without vision, and a small model of the same family sits in the same folder (e.g. Qwen2.5-0.5B next to Qwen2.5-14B). The output text is exactly the same. Otherwise nothing changes. Can be turned off: *Local > Avancé*.
+
+Details: [Agent mode](#agent-mode) and [Memory: GPU, RAM and disk](#memory-gpu-ram-and-disk).
 
 ### What it does
 
@@ -364,9 +390,11 @@ In `Agent (outils)`, the request becomes a goal: the model picks a tool, sees th
 The agent engine is built to stay reliable with a local model:
 - each answer is JSON **constrained by a schema** (one variant per tool, closed arguments): the model cannot invent a tool or drop an argument;
 - the working memory fits the context: thoughts and calls are kept whole, results share the rest by **water-filling with weights λ^age** (λ = 0.7), the newest keeping the most detail;
-- a call identical to an earlier one (Jaccard similarity ≥ 0.9 on its normalized arguments) is not run again; three failures or repeats in a row, or the last step, force the final answer.
+- a call identical to an earlier one (Jaccard similarity ≥ 0.9 on its normalized arguments) is not run again; three failures or repeats in a row, or the last step, force the final answer;
+- **tool selection**: with a weak local model, the agent only sees the tools relevant to the request, ranked by **BM25** (name, description and arguments of each tool, in French or English). How many follows the model's measured reliability p (Luce's choice model): k = N × odds(p) / odds(0.75), with odds(p) = p / (1 − p), and at least 6. Tools already called or mentioned stay visible, and the list only grows during a task. The online engine and 20B+ models keep every tool;
+- **every write is read back**, with no model call: the result ends with `Vérifié : ...` (verified), `Écart : demandé 8, lu 3.14 (...)` (mismatch) or `Non vérifiable : ...` (Python, console commands). Properties are compared number by number (relative tolerance 1e-4), rotations by the angle between quaternions, created actors are recounted, a deletion is checked on the actor itself. The model can correct itself; a mismatch never counts as a failure (the write stays done and undoable).
 
-With a small local model the agent picks the wrong tool more often: a 14B+ model, or the online engine, gives much better results.
+With a small local model the agent picks the wrong tool more often, even with these safeguards: a 14B+ model, or the online engine, gives much better results.
 
 ### Compatible models
 
@@ -384,6 +412,8 @@ With a small local model the agent picks the wrong tool more often: a 14B+ model
 **Import a folder** (`Importer...`): each file is recognized by its **content** (tensor names), not its name: text model, vision projector, complete image model (SD/SDXL), diffusion model (Flux, SD3, Qwen-Image, Z-Image), VAE, CLIP-L / T5 / LLM encoders. The plugin groups each model with its components (the projector of the same folder, the files of an image model), shows the result, then fills the settings once confirmed: size, steps and CFG matched to the family (Turbo, Lightning, Schnell: 4 steps, CFG 1). Only headers are read (a few MB at most per file).
 
 **Calibration** (`Assistant > Étalonner le modèle`): three short agent probes on the real model (answer format, tool choice with its arguments, final answer), nothing executed in Unreal. Reliability is estimated with Laplace's rule, (passes + 1) / (trials + 2), which never concludes 0% or 100% from three trials; speed is measured. The profile (size, vision, reasoning, context, reliability, speed) is kept for that file on this PC (user folder, outside projects) and dropped when the file changes. The agent and extensions receive it at every step.
+
+**Learning from real use** (automatic): every agent task on a local model refines its profile. Each answer is a *format* trial (valid JSON step), each tool call a *tool* trial (no error, not a repeat, and "Vérifié" when a read-back ran). A refusal by you or a level that cannot be modified is not held against the model. The estimate is still (passes + 1) / (trials + 2), but trials fade with a factor of 0.98 per observation: the memory equals 50 trials, so a llama.cpp update or new settings show up within a few tasks. The profile is saved once, at the end of each task; a new calibration does not erase it.
 
 **Small models**: a model under 7B loads and answers, but fails plans, scripts and code more often. The panel says so; options: a 7B+ model, the online engine, or *Settings > Équipe > Escalade automatique en ligne* (the same request goes online when the local model fails, if the project allows it and a key is set).
 
@@ -408,6 +438,8 @@ threads    = physical cores - 2
 - `Rapide` profile (4096 context, q8_0 KV cache, flash attention) for small PCs; MoE: `--n-cpu-moe` advised.
 - The model is unloaded during Play In Editor and before a local image generation (setting), then reloaded on the next request.
 - Local images: stable-diffusion.cpp places weights on the GPU, then RAM, then disk depending on free memory. If memory still runs out, the plugin retries by itself, slower each time: weights in RAM, then text encoders and VAE on the CPU, then everything on the CPU; the level that worked is reused next time. The previous generation time is shown as an estimate.
+
+**Speculative decoding** (automatic, *Local > Avancé > Décodage spéculatif* to turn it off): when the model fits **entirely** in VRAM, the plugin looks in its folder (and the recent models) for a small model with the **same vocabulary** and at most 1/8 of the parameters (e.g. Qwen2.5-0.5B for Qwen2.5-14B). This "draft" proposes g tokens that the large model checks in one pass: the text is exactly its own, but it arrives faster. With a the per-token acceptance and c the draft's relative cost, one step yields E = (1 − a^(g+1)) / (1 − a) tokens for a cost of 1 + g·c; the plugin picks the g that maximizes E / (1 + g·c), starting from a = 0.6, then the measured acceptance. It is enabled only if the expected gain is above ×1.2 and it fits in VRAM **next to the whole model** (the model never loses a layer), never with vision. If llama-server refuses it, the model is restarted without it.
 
 ### Rule presets
 
@@ -505,13 +537,15 @@ Another plugin can add agent tools or provide its own agent policy (tool selecti
 IModularFeatures::Get().RegisterModularFeature(IUEAssistExtension::GetModularFeatureName(), &MyExtension);
 ```
 
-Write tools of an extension always go through UE Assist's safety (project rules, confirmation, undoable transaction); an extension can neither replace a built-in tool nor bypass the rules. The agent policy receives the local model's profile (`FUEAssistAgentContext::Profile`) to adapt to its size and measured reliability.
+Write tools of an extension always go through UE Assist's safety (project rules, confirmation, undoable transaction); an extension can neither replace a built-in tool nor bypass the rules. The agent policy receives the local model's profile (`FUEAssistAgentContext::Profile`) to adapt to its size and measured reliability. Without an extension, the built-in policy selects the tools as described above; an extension policy can reuse that ranking (`UEAssist::ToolRanking::Select` and `ToolBudget`, `Source/UEAssistEditor/Public/AI/UEAssistToolRanking.h`).
+
+An extension write tool may provide `Verify` (a read-back after the write, using the comparisons of `UEAssist::Verify`, `Source/UEAssistEditor/Public/Tools/UEAssistVerify.h`): its verdict ends the result. Without it, the write counts as not verifiable.
 
 ### Roadmap and Pro version (planned)
 
 UE Assist will stay free and open source. Planned for the public version:
 - **0.8** (done): extension API, model profiles with calibration, import of a folder of models that groups each model with its components, "About" box with Pro module detection.
-- **0.9**: an agent that adapts to each model (tool selection per request, verification after writes, reliability learning), speculative decoding (draft model paired automatically).
+- **0.9** (done): an agent that adapts to each model (tool selection per request, read-back after every write, reliability learning), speculative decoding with a draft model found automatically.
 - **1.0**: reworked interface (confirmations in the chat, undo of a whole task), stable version.
 
 A paid **Pro version** is considered for later: a separate module plugged into the extension API, with a stronger agent engine and tools for studios (Blueprint graphs, materials, animation and Sequencer, agent teams, whole-project knowledge, studio connectors, priority support). Nothing that is free today will become paid. Feedback on the public version (Issues, Discussions) guides both.

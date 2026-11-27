@@ -4,6 +4,7 @@
 #include "Async/Async.h"
 #include "Core/UEAssistJson.h"
 #include "Core/UEAssistProcess.h"
+#include "Core/UEAssistSpeculative.h"
 #include "UEAssistSettings.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformMisc.h"
@@ -41,6 +42,11 @@ namespace
         FString ProjectorPath;
         // Random key for this launch (used when llama-server supports --api-key).
         FString ApiKey;
+        // Speculative decoding allowed (setting Auto, no draft failure during this load), where else to look for a draft
+        // (recent models, read on the game thread), and what earlier sessions learned about each pair.
+        bool bSpeculative = false;
+        TArray<FString> RecentModels;
+        TMap<FString, FUEAssistDraftRecord> DraftRecords;
     };
 
     FString GetStateFilePath()
@@ -140,6 +146,10 @@ struct FLocalLlamaServer::FPrepared
     FUEAssistGgufInfo Model;
     FString ProjectorPath;
     FString ApiKey;
+    // Speculative decoding: draft model, tokens drafted per step, expected gain (empty path: none).
+    FString DraftPath;
+    int32 DraftMax = 0;
+    double DraftSpeedup = 1.0;
     bool bHasGpu = false;
     bool bGlobalVram = false;
     FUEAssistDeviceInfo Gpu;
@@ -253,6 +263,8 @@ namespace
                     Result->Model = UEAssist::Gguf::ReadInfo(ModelPath);
                     State->TryGetStringField(TEXT("projector"), Result->ProjectorPath);
                     State->TryGetStringField(TEXT("api_key"), Result->ApiKey);
+                    State->TryGetStringField(TEXT("draft"), Result->DraftPath);
+                    State->TryGetNumberField(TEXT("draft_max"), Result->DraftMax);
                     FString RunningBuild;
                     if (State->TryGetStringField(TEXT("build"), RunningBuild) && !RunningBuild.IsEmpty())
                     {
@@ -323,6 +335,23 @@ namespace
                 ProjectorNote = TEXT("Projecteur vision trouvé, mais ce llama-server ne gère pas --mmproj : vision désactivée (mets llama.cpp à jour).");
             }
         }
+        // Speculative decoding: a small model of the same vocabulary drafts tokens the model checks in one pass. Only when it
+        // fits next to the whole model; its VRAM then joins the layer budget and the --fit margin. Headers are read only
+        // when a draft could be used (see UEAssist::Speculative::Plan).
+        FUEAssistDraftPlan Draft;
+        if (Settings.bSpeculative)
+        {
+            Draft = UEAssist::Speculative::Plan(Input, ModelPath, !Result->ProjectorPath.IsEmpty(),
+                [&ModelPath, &Input, &Settings]() { return UEAssist::Speculative::FindCandidates(ModelPath, Input.Model.FileSize, Settings.RecentModels); },
+                Settings.DraftRecords);
+            if (Draft.IsEnabled())
+            {
+                Input.DraftGpuMiB = Draft.GpuMiB;
+                Result->DraftPath = Draft.DraftPath;
+                Result->DraftMax = Draft.DraftMax;
+                Result->DraftSpeedup = Draft.Speedup;
+            }
+        }
         Result->bHasGpu = Input.bHasGpu;
         Result->Gpu = Input.Gpu;
         Result->Tuning = UEAssist::Tuning::Compute(Input);
@@ -361,6 +390,10 @@ namespace
         {
             Result->Tuning.Reasons.Add(ProjectorNote);
         }
+        if (!Draft.Reason.IsEmpty())
+        {
+            Result->Tuning.Reasons.Add(Draft.Reason);
+        }
         if (!Settings.SetupNote.IsEmpty())
         {
             Result->Tuning.Reasons.Insert(Settings.SetupNote, 0);
@@ -381,7 +414,7 @@ namespace
         }
 
         Result->ApiKey = Caps.bApiKey ? Settings.ApiKey : FString();
-        Result->Arguments = UEAssist::Tuning::BuildServerArguments(Result->Tuning, Caps, ModelPath, Result->Port, FLocalLlamaServer::GetServerLogPath(), Settings.bDisableThinking, Result->ProjectorPath, Result->ApiKey);
+        Result->Arguments = UEAssist::Tuning::BuildServerArguments(Result->Tuning, Caps, ModelPath, Result->Port, FLocalLlamaServer::GetServerLogPath(), Settings.bDisableThinking, Result->ProjectorPath, Result->ApiKey, Result->DraftPath, Result->DraftMax);
         Result->bOk = true;
         return Result;
     }
@@ -423,7 +456,9 @@ FString FLocalLlamaServer::ComputeSignature(const FString& ModelPath) const
     }
     // The vision projector (found or chosen) is part of the configuration.
     const FString Projector = Settings->bEnableVision ? UEAssist::LlamaBuilds::FindProjector(ModelPath, Settings->VisionProjectorPath.FilePath) : FString();
-    return FString::Printf(TEXT("%s|%s|%s|%lld|%s|%d|%.2f|%d|%d|%d|%d"),
+    // The speculative setting is part of the configuration; the draft itself is chosen at load (reading headers on every
+    // request would be too slow), so a new draft file is picked up at the next load.
+    return FString::Printf(TEXT("%s|%s|%s|%lld|%s|%d|%.2f|%d|%d|%d|%d|%d"),
         *Builds,
         *Projector,
         *ModelPath,
@@ -434,7 +469,8 @@ FString FLocalLlamaServer::ComputeSignature(const FString& ModelPath) const
         Settings->GpuLayersOverride,
         Settings->ContextSizeOverride,
         Settings->ThreadsOverride,
-        Settings->bLocalModelThinking ? 1 : 0);
+        Settings->bLocalModelThinking ? 1 : 0,
+        static_cast<int32>(Settings->SpeculativeMode));
 }
 
 bool FLocalLlamaServer::IsProcessAlive()
@@ -482,6 +518,19 @@ void FLocalLlamaServer::ReportTokensPerSecond(double TokensPerSecond)
     }
 }
 
+void FLocalLlamaServer::ReportDraftAcceptance(int32 Drafted, int32 Accepted)
+{
+    if (Drafted <= 0 || Status.DraftPath.IsEmpty() || Status.State != EUEAssistServerState::Ready)
+    {
+        return;
+    }
+    const int32 Kept = FMath::Clamp(Accepted, 0, Drafted);
+    Status.DraftedTokens += Drafted;
+    Status.AcceptedDraftTokens += Kept;
+    // Learned per pair of files on this PC: the next load picks its draft length (or drops the draft) from it.
+    UEAssist::Speculative::RecordAcceptance(Status.ModelPath, Status.DraftPath, Drafted, Kept, Status.DraftMax);
+}
+
 void FLocalLlamaServer::EnsureReady(const FString& ModelPath, FReadyCallback OnReady)
 {
     check(IsInGameThread());
@@ -523,15 +572,20 @@ void FLocalLlamaServer::EnsureReady(const FString& ModelPath, FReadyCallback OnR
         return;
     }
 
-    // The measured speed sizes the request timeout: it only carries over to the same model.
-    const double PreviousTokensPerSecond = Status.ModelPath == ModelPath ? Status.LastTokensPerSecond : 0.0;
+    // The measured speed sizes the request timeout: it only carries over to the same model, and OnPrepared drops it
+    // when the draft model changes (speculative decoding changes the speed).
+    const bool bSameModel = Status.ModelPath == ModelPath;
+    const double PreviousTokensPerSecond = bSameModel ? Status.LastTokensPerSecond : 0.0;
+    const FString PreviousDraft = bSameModel ? Status.DraftPath : FString();
     Status = FUEAssistServerStatus();
     Status.LastTokensPerSecond = PreviousTokensPerSecond;
+    Status.DraftPath = PreviousDraft;
     Status.ModelPath = ModelPath;
     Status.State = EUEAssistServerState::Preparing;
     Signature = NewSignature;
     SkippedBuilds = 0;
     bSkipProjector = false;
+    bSkipDraft = false;
     if (OnReady) { Pending.Add(MoveTemp(OnReady)); }
     BeginPrepare(ModelPath, 0);
 }
@@ -562,6 +616,14 @@ void FLocalLlamaServer::BeginPrepare(const FString& ModelPath, int32 FallbackLev
     if (Settings->bEnableVision && !bSkipProjector)
     {
         Launch.ProjectorPath = UEAssist::LlamaBuilds::FindProjector(ModelPath, Settings->VisionProjectorPath.FilePath);
+    }
+    // Speculative decoding: allowed by the setting unless a draft already failed during this load. The draft is chosen on
+    // the worker (it reads GGUF headers) from the model folder and the recent models.
+    Launch.bSpeculative = Settings->SpeculativeMode == EUEAssistSpeculativeMode::Auto && !bSkipDraft;
+    if (Launch.bSpeculative)
+    {
+        Launch.RecentModels = Settings->RecentModelPaths;
+        Launch.DraftRecords = UEAssist::Speculative::LoadRecords();
     }
 
     Status.State = EUEAssistServerState::Preparing;
@@ -629,6 +691,14 @@ void FLocalLlamaServer::OnPrepared(uint64 PrepareGeneration, TSharedPtr<FPrepare
     Status.ProjectorPath = Prepared->ProjectorPath;
     Status.ApiKey = Prepared->ApiKey;
     Status.bVision = !Prepared->ProjectorPath.IsEmpty();
+    // Until here DraftPath is the draft of the previous launch of this model: a measured speed only holds for the same draft.
+    if (Prepared->DraftPath != Status.DraftPath)
+    {
+        Status.LastTokensPerSecond = 0.0;
+    }
+    Status.DraftPath = Prepared->DraftPath;
+    Status.DraftMax = Prepared->DraftMax;
+    Status.DraftSpeedup = Prepared->DraftSpeedup;
 
     if (Prepared->bAdopt)
     {
@@ -728,13 +798,19 @@ bool FLocalLlamaServer::TickHealth(float)
 
 void FLocalLlamaServer::OnHealthy()
 {
+    // The draft made --fit take VRAM back from the model (layers moved off the GPU): reload without it, never slower.
+    if (!Status.DraftPath.IsEmpty() && !bSkipDraft && UEAssist::Speculative::LogShowsFitShortfall(ReadSharedFile(GetServerLogPath())))
+    {
+        OnLaunchFailed(TEXT("Le modèle brouillon laissait trop peu de VRAM au modèle principal."), true);
+        return;
+    }
     StopHealthChecks();
     Status.State = EUEAssistServerState::Ready;
     Status.LastLoadSeconds = FPlatformTime::Seconds() - LaunchStartTime;
 
     int32 Offloaded = 0;
     int32 Total = 0;
-    if (UEAssist::Tuning::ParseOffloadedLayers(ReadSharedFile(GetServerLogPath()), Offloaded, Total))
+    if (UEAssist::Tuning::ParseOffloadedLayers(ReadSharedFile(GetServerLogPath()), Offloaded, Total, Status.DraftPath.IsEmpty() ? 0 : Status.Tuning.TotalLayers))
     {
         Status.ActualGpuLayers = Offloaded;
         Status.ActualTotalLayers = Total;
@@ -743,8 +819,10 @@ void FLocalLlamaServer::OnHealthy()
     WriteStateFile();
     // Recent llama.cpp builds no longer log the offloaded layer count: the VRAM taken is measured just after.
     const FString Layers = Status.ActualGpuLayers >= 0 ? FString::Printf(TEXT("couches GPU %d/%d"), Status.ActualGpuLayers, Status.ActualTotalLayers) : FString(TEXT("couches GPU réparties par llama.cpp"));
+    const FString Extras = FString(Status.bVision ? TEXT(", vision") : TEXT(""))
+        + (Status.DraftPath.IsEmpty() ? FString() : FString::Printf(TEXT(", brouillon %s, %d tokens par étape"), *FPaths::GetCleanFilename(Status.DraftPath), Status.DraftMax));
     FUEAssistRunLogger::Append(FString::Printf(TEXT("llama-server prêt en %.1f s (port %d, %s, contexte %d, cache KV %s%s)."),
-        Status.LastLoadSeconds, Status.Port, *Layers, Status.Tuning.ContextSize, *Status.Tuning.KvCacheType, Status.bVision ? TEXT(", vision") : TEXT("")));
+        Status.LastLoadSeconds, Status.Port, *Layers, Status.Tuning.ContextSize, *Status.Tuning.KvCacheType, *Extras));
     MeasureModelVram();
     CompletePending(true, FString());
 }
@@ -787,6 +865,22 @@ void FLocalLlamaServer::OnLaunchFailed(const FString& Error, bool bMayBeOutOfMem
     {
         bSkipProjector = true;
         FUEAssistRunLogger::Append(FString::Printf(TEXT("llama-server: échec au chargement avec le projecteur vision %s, nouvel essai sans la vision. %s"), *Status.ProjectorPath, *Error.Left(600)));
+        BeginPrepare(Status.ModelPath, Status.FallbackLevel);
+        return;
+    }
+    // A draft model that stops the load (refused by llama.cpp, out of memory, too slow to load) or squeezes the model: the
+    // model runs without it, at the same level, before any lighter setting. A refusal written in the log is remembered on
+    // this PC for this pair of files; memory or time problems only skip the draft for this load.
+    if (!bShuttingDown && !Status.DraftPath.IsEmpty() && !bSkipDraft)
+    {
+        bSkipDraft = true;
+        const bool bRefused = !bMayBeOutOfMemory && UEAssist::Speculative::LogBlamesDraft(LogTail(20000));
+        if (bRefused)
+        {
+            UEAssist::Speculative::MarkFailed(Status.ModelPath, Status.DraftPath);
+        }
+        FUEAssistRunLogger::Append(FString::Printf(TEXT("llama-server: échec au chargement avec le modèle brouillon %s%s, nouvel essai sans décodage spéculatif. %s"),
+            *Status.DraftPath, bRefused ? TEXT(" (refusé par llama.cpp, ne sera plus essayé)") : TEXT(""), *Error.Left(600)));
         BeginPrepare(Status.ModelPath, Status.FallbackLevel);
         return;
     }
@@ -849,6 +943,11 @@ void FLocalLlamaServer::KillProcess()
         if (FPlatformProcess::IsProcRunning(Process))
         {
             FPlatformProcess::TerminateProc(Process, true);
+            // Termination is asynchronous: a relaunch right after would measure the VRAM the dying process still holds.
+            for (int32 Wait = 0; Wait < 30 && FPlatformProcess::IsProcRunning(Process); ++Wait)
+            {
+                FPlatformProcess::Sleep(0.1f);
+            }
         }
         FPlatformProcess::CloseProc(Process);
     }
@@ -917,6 +1016,8 @@ void FLocalLlamaServer::WriteStateFile() const
     State->SetStringField(TEXT("kv_cache"), Status.Tuning.KvCacheType);
     State->SetStringField(TEXT("projector"), Status.ProjectorPath);
     State->SetStringField(TEXT("api_key"), Status.ApiKey);
+    State->SetStringField(TEXT("draft"), Status.DraftPath);
+    State->SetNumberField(TEXT("draft_max"), Status.DraftMax);
     FFileHelper::SaveStringToFile(UEAssist::Json::Serialize(State), *GetStateFilePath(), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
 }
 
@@ -964,6 +1065,17 @@ FString FLocalLlamaServer::DescribeStatus() const
         if (Status.bVision)
         {
             Text += TEXT(" | vision");
+        }
+        if (!Status.DraftPath.IsEmpty())
+        {
+            if (Status.DraftedTokens > 0)
+            {
+                Text += FString::Printf(TEXT(" | spéculatif, %.0f %% acceptés"), 100.0 * static_cast<double>(Status.AcceptedDraftTokens) / static_cast<double>(Status.DraftedTokens));
+            }
+            else
+            {
+                Text += Status.DraftSpeedup > 1.0 ? FString::Printf(TEXT(" | spéculatif x%.1f attendu"), Status.DraftSpeedup) : FString(TEXT(" | spéculatif"));
+            }
         }
         if (Status.LastTokensPerSecond > 0.0)
         {

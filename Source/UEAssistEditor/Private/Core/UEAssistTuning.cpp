@@ -38,6 +38,8 @@ namespace UEAssist::Tuning
         Caps.bMmproj = HasOption(HelpText, TEXT("--mmproj"));
         Caps.bApiKey = HasOption(HelpText, TEXT("--api-key"));
         Caps.bReasoningBudget = HasOption(HelpText, TEXT("--reasoning-budget"));
+        Caps.bSpecDraft = HasOption(HelpText, TEXT("--spec-draft-model")) && HasOption(HelpText, TEXT("--spec-draft-ngl")) && HasOption(HelpText, TEXT("--spec-draft-n-max"));
+        Caps.bSpecDraftCacheType = HasOption(HelpText, TEXT("--spec-draft-type-k")) && HasOption(HelpText, TEXT("--spec-draft-type-v"));
 
         const int32 FlashPos = HelpText.Find(TEXT("--flash-attn"));
         if (FlashPos != INDEX_NONE)
@@ -135,6 +137,11 @@ namespace UEAssist::Tuning
         return 2.0;
     }
 
+    double ComputeBufferMiB(int32 ContextSize)
+    {
+        return 350.0 + static_cast<double>(ContextSize) * 0.03;
+    }
+
     FUEAssistTuning Compute(const FUEAssistTuningInput& In)
     {
         FUEAssistTuning T;
@@ -173,12 +180,13 @@ namespace UEAssist::Tuning
         const double LayerMiB = static_cast<double>(Model.AverageLayerBytes()) / MiB;
         const double KvLayerMiB = static_cast<double>(Model.HeadCountKv) * static_cast<double>(Model.KeyLength + Model.ValueLength)
             * KvBytesPerElement(T.KvCacheType) * static_cast<double>(T.ContextSize) / MiB;
-        const double ComputeMiB = 350.0 + static_cast<double>(T.ContextSize) * 0.03;
+        const double ComputeMiB = ComputeBufferMiB(T.ContextSize);
         const double MarginMiB = FMath::Max(0.0f, In.MarginGB) * 1024.0;
 
         if (In.bHasGpu && Model.BlockCount > 0)
         {
-            const double Budget = static_cast<double>(In.Gpu.FreeMiB) - MarginMiB - ComputeMiB - static_cast<double>(FMath::Max<int64>(0, In.ExtraGpuMiB));
+            const double Budget = static_cast<double>(In.Gpu.FreeMiB) - MarginMiB - ComputeMiB - static_cast<double>(FMath::Max<int64>(0, In.ExtraGpuMiB))
+                - static_cast<double>(FMath::Max<int64>(0, In.DraftGpuMiB));
             const double PerLayer = FMath::Max(1.0, LayerMiB + KvLayerMiB);
             T.EstimatedGpuLayers = FMath::Clamp(FMath::FloorToInt32(Budget / PerLayer), 0, Model.BlockCount);
             T.Reasons.Add(FString::Printf(TEXT("VRAM libre %lld Mio - marge Unreal %.0f - calcul %.0f = budget %.0f Mio ; couche %.0f Mio + cache KV %.1f Mio -> %d/%d couches."),
@@ -203,8 +211,10 @@ namespace UEAssist::Tuning
         else if (In.Caps.bFitTarget && In.FallbackLevel < 3)
         {
             T.bUseFit = true;
-            // The vision projector is loaded outside the layers --fit places: its size joins the margin.
-            T.FitTargetMiB = FMath::RoundToInt32(MarginMiB) + static_cast<int32>(FMath::Max<int64>(0, In.OtherProcessesMiB)) + static_cast<int32>(FMath::Max<int64>(0, In.ExtraGpuMiB));
+            // Only the Unreal margin and the other applications: llama.cpp b12810 counts the rest itself (--fit measures the
+            // draft model as its "extra model", llama-server adds the vision projector to the fit target). Adding them here
+            // reserved their VRAM twice and moved model layers to the CPU for nothing.
+            T.FitTargetMiB = FMath::RoundToInt32(MarginMiB) + static_cast<int32>(FMath::Max<int64>(0, In.OtherProcessesMiB));
             T.Reasons.Add(In.OtherProcessesMiB > 0
                 ? FString::Printf(TEXT("Couches GPU ajustées par llama.cpp (--fit) : marge %d Mio = %.0f pour Unreal + %lld déjà utilisés par les autres applications."), T.FitTargetMiB, MarginMiB, In.OtherProcessesMiB)
                 : FString::Printf(TEXT("Couches GPU ajustées par llama.cpp (--fit) en gardant %d Mio libres pour Unreal."), T.FitTargetMiB));
@@ -281,12 +291,22 @@ namespace UEAssist::Tuning
         return T;
     }
 
-    FString BuildServerArguments(const FUEAssistTuning& T, const FUEAssistServerCaps& Caps, const FString& ModelPath, int32 Port, const FString& LogFile, bool bDisableThinking, const FString& ProjectorPath, const FString& ApiKey)
+    FString BuildServerArguments(const FUEAssistTuning& T, const FUEAssistServerCaps& Caps, const FString& ModelPath, int32 Port, const FString& LogFile, bool bDisableThinking, const FString& ProjectorPath, const FString& ApiKey, const FString& DraftPath, int32 DraftMax)
     {
         FString Args = FString::Printf(TEXT("-m \"%s\" --host 127.0.0.1 --port %d -c %d -t %d"), *ModelPath, Port, T.ContextSize, T.Threads);
         if (!ProjectorPath.IsEmpty())
         {
             Args += FString::Printf(TEXT(" --mmproj \"%s\""), *ProjectorPath);
+        }
+        if (Caps.bSpecDraft && !DraftPath.IsEmpty() && DraftMax > 0)
+        {
+            // Every draft layer on the GPU (its VRAM is in the --fit margin), DraftMax tokens per step. The speculative type
+            // is detected by llama.cpp from the draft's metadata (--spec-type is not passed).
+            Args += FString::Printf(TEXT(" --spec-draft-model \"%s\" --spec-draft-ngl 999 --spec-draft-n-max %d"), *DraftPath, DraftMax);
+            if (Caps.bSpecDraftCacheType && T.KvCacheType != TEXT("f16"))
+            {
+                Args += FString::Printf(TEXT(" --spec-draft-type-k %s --spec-draft-type-v %s"), *T.KvCacheType, *T.KvCacheType);
+            }
         }
         if (T.GpuLayers >= 0)
         {
@@ -328,15 +348,24 @@ namespace UEAssist::Tuning
         return Args;
     }
 
-    bool ParseOffloadedLayers(const FString& LogText, int32& OutOffloaded, int32& OutTotal)
+    bool ParseOffloadedLayers(const FString& LogText, int32& OutOffloaded, int32& OutTotal, int32 ModelBlocks)
     {
         const FRegexPattern Pattern(TEXT("offloaded (\\d+)/(\\d+) layers to GPU"));
         FRegexMatcher Matcher(Pattern, LogText);
         bool bFound = false;
+        bool bModelFound = false;
         while (Matcher.FindNext())
         {
-            OutOffloaded = FCString::Atoi(*Matcher.GetCaptureGroup(1));
-            OutTotal = FCString::Atoi(*Matcher.GetCaptureGroup(2));
+            const int32 Offloaded = FCString::Atoi(*Matcher.GetCaptureGroup(1));
+            const int32 Total = FCString::Atoi(*Matcher.GetCaptureGroup(2));
+            // llama.cpp counts the output layer: a model of N blocks prints N + 1.
+            const bool bModel = ModelBlocks > 0 && (Total == ModelBlocks + 1 || Total == ModelBlocks);
+            if (bModel || !bModelFound)
+            {
+                OutOffloaded = Offloaded;
+                OutTotal = Total;
+                bModelFound = bModelFound || bModel;
+            }
             bFound = true;
         }
         return bFound;

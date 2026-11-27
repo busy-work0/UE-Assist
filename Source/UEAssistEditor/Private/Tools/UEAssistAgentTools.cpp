@@ -8,6 +8,7 @@
 #include "Core/UEAssistReflection.h"
 #include "Editor.h"
 #include "EngineUtils.h"
+#include "Engine/Level.h"
 #include "Engine/Selection.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
@@ -19,6 +20,7 @@
 #include "Runtime/UEAssistConfirm.h"
 #include "Runtime/UEAssistRunLogger.h"
 #include "ScopedTransaction.h"
+#include "Tools/UEAssistVerify.h"
 #include "UEAssistSettings.h"
 
 #define LOCTEXT_NAMESPACE "UEAssistAgentTools"
@@ -160,7 +162,7 @@ void FUEAssistAgentTools::AddExtensionTools()
     }
 }
 
-FString FUEAssistAgentTools::RunExtensionTool(const FString& Tool, const TSharedPtr<FJsonObject>& Args, bool& bOutError)
+FString FUEAssistAgentTools::RunExtensionTool(const FString& Tool, const TSharedPtr<FJsonObject>& Args, bool& bOutError, FUEAssistVerification& OutCheck)
 {
     const FUEAssistExtensionTool& Extension = ExtensionTools[Tool];
     if (!Extension.Spec.bWrites)
@@ -174,8 +176,23 @@ FString FUEAssistAgentTools::RunExtensionTool(const FString& Tool, const TShared
     {
         return TEXT("Refused by the user.");
     }
-    const FScopedTransaction Transaction(FText::FromString(TEXT("UE Assist : ") + Tool));
-    return Extension.Execute(Args, bOutError);
+    FString Observation;
+    {
+        const FScopedTransaction Transaction(FText::FromString(TEXT("UE Assist : ") + Tool));
+        Observation = Extension.Execute(Args, bOutError);
+    }
+    // The extension's own read-back, after its transaction. Without one the write is "not verifiable" and its
+    // observation stays exactly as the extension wrote it (no line added).
+    if (!bOutError && Extension.Verify)
+    {
+        OutCheck = Extension.Verify(Args);
+    }
+    if (OutCheck.Verdict == EUEAssistVerdict::None)
+    {
+        OutCheck.Verdict = EUEAssistVerdict::NotVerifiable;
+        OutCheck.Line.Reset();
+    }
+    return Observation;
 }
 
 void FUEAssistAgentTools::AddSpec(const TCHAR* Name, const TCHAR* Description, bool bWrites, std::initializer_list<FUEAssistToolParam> Params)
@@ -195,6 +212,46 @@ const FUEAssistAgentToolSpec* FUEAssistAgentTools::Find(const FString& Name) con
 
 FString FUEAssistAgentTools::Execute(const FString& Tool, const TSharedPtr<FJsonObject>& Args, bool& bOutError)
 {
+    FUEAssistVerification Check;
+    return Execute(Tool, Args, bOutError, Check);
+}
+
+FString FUEAssistAgentTools::Execute(const FString& Tool, const TSharedPtr<FJsonObject>& Args, bool& bOutError, FUEAssistVerification& OutCheck)
+{
+    OutCheck = FUEAssistVerification();
+    const FString Observation = Dispatch(Tool, Args, bOutError, OutCheck);
+    const FUEAssistAgentToolSpec* Spec = Find(Tool);
+    if (bOutError || !Spec || !Spec->bWrites)
+    {
+        // Reads, failures and refusals changed nothing: there is nothing to check.
+        OutCheck = FUEAssistVerification();
+        return Observation;
+    }
+    if (OutCheck.Verdict == EUEAssistVerdict::None)
+    {
+        // A write without a typed post-condition (Python, console commands other than variables): say so.
+        OutCheck = UEAssist::Verify::NotVerifiable(TEXT("pas de relecture automatique pour cet outil ; inspecte l'état (get_actor, list_actors) si le résultat compte."));
+    }
+    return OutCheck.Line.IsEmpty() ? Observation : Observation + TEXT("\n") + OutCheck.Line;
+}
+
+bool FUEAssistAgentTools::IsForbiddenByRules(const FString& Tool) const
+{
+    const UUEAssistProjectSettings* Rules = GetDefault<UUEAssistProjectSettings>();
+    if (Tool == TEXT("run_python"))
+    {
+        return !Rules->bAllowPythonScripts || !UEAssist::Python::IsAvailable();
+    }
+    if (Tool == TEXT("delete_actor"))
+    {
+        return !Rules->bAllowDeletion;
+    }
+    const FUEAssistToolDef* Def = Registry.IsValid() ? Registry->FindTool(Tool) : nullptr;
+    return Def && Def->Permission == EUEAssistPermission::Destroy && !Rules->bAllowDeletion;
+}
+
+FString FUEAssistAgentTools::Dispatch(const FString& Tool, const TSharedPtr<FJsonObject>& Args, bool& bOutError, FUEAssistVerification& OutCheck)
+{
     bOutError = false;
     if (!Find(Tool))
     {
@@ -207,9 +264,9 @@ FString FUEAssistAgentTools::Execute(const FString& Tool, const TSharedPtr<FJson
     if (Tool == TEXT("list_assets")) { return ListAssets(Arg(Args, TEXT("path")), Arg(Args, TEXT("class_filter")), bOutError); }
     if (Tool == TEXT("list_files")) { return ListFiles(Arg(Args, TEXT("dir")), bOutError); }
     if (Tool == TEXT("read_file")) { return ReadFile(Arg(Args, TEXT("path")), bOutError); }
-    if (Tool == TEXT("set_property")) { return SetProperty(Arg(Args, TEXT("actor")), Arg(Args, TEXT("property")), Arg(Args, TEXT("value")), bOutError); }
-    if (Tool == TEXT("transform_actor")) { return Args.IsValid() ? TransformActor(*Args, bOutError) : FString(); }
-    if (Tool == TEXT("delete_actor")) { return DeleteActor(Arg(Args, TEXT("actor")), bOutError); }
+    if (Tool == TEXT("set_property")) { return SetProperty(Arg(Args, TEXT("actor")), Arg(Args, TEXT("property")), Arg(Args, TEXT("value")), bOutError, OutCheck); }
+    if (Tool == TEXT("transform_actor")) { return Args.IsValid() ? TransformActor(*Args, bOutError, OutCheck) : FString(); }
+    if (Tool == TEXT("delete_actor")) { return DeleteActor(Arg(Args, TEXT("actor")), bOutError, OutCheck); }
     if (Tool == TEXT("run_python"))
     {
         FString Script;
@@ -219,9 +276,9 @@ FString FUEAssistAgentTools::Execute(const FString& Tool, const TSharedPtr<FJson
         }
         return RunPython(Arg(Args, TEXT("summary")), Script, bOutError);
     }
-    if (Tool == TEXT("console_command")) { return RunConsole(Arg(Args, TEXT("command")), bOutError); }
-    if (ExtensionTools.Contains(Tool)) { return RunExtensionTool(Tool, Args, bOutError); }
-    return RunRegistryTool(Tool, Args, bOutError);
+    if (Tool == TEXT("console_command")) { return RunConsole(Arg(Args, TEXT("command")), bOutError, OutCheck); }
+    if (ExtensionTools.Contains(Tool)) { return RunExtensionTool(Tool, Args, bOutError, OutCheck); }
+    return RunRegistryTool(Tool, Args, bOutError, OutCheck);
 }
 
 bool FUEAssistAgentTools::CanWriteLevel(FString& OutReason) const
@@ -402,7 +459,7 @@ FString FUEAssistAgentTools::ListFiles(const FString& Dir, bool& bOutError) cons
 
 // --- Write tools ----------------------------------------------------------------------------------------------------
 
-FString FUEAssistAgentTools::SetProperty(const FString& ActorName, const FString& Property, const FString& Value, bool& bOutError)
+FString FUEAssistAgentTools::SetProperty(const FString& ActorName, const FString& Property, const FString& Value, bool& bOutError, FUEAssistVerification& OutCheck)
 {
     bOutError = true;
     FString Reason;
@@ -431,10 +488,16 @@ FString FUEAssistAgentTools::SetProperty(const FString& ActorName, const FString
         return Reason;
     }
     bOutError = false;
-    return FString::Printf(TEXT("%s.%s: %s -> %s"), *Actor->GetActorLabel(), *Property, *Before.Left(300), *UEAssist::Reflection::GetValueText(Target).Left(300));
+    // Read back through the actor: a construction script may have replaced the component that was written.
+    UEAssist::Reflection::FPropertyTarget After;
+    FString Unused;
+    const bool bReadable = IsValid(Actor) && UEAssist::Reflection::ResolveActorProperty(Actor, Property, After, Unused);
+    OutCheck = bReadable ? UEAssist::Verify::CheckProperty(After, Property, Value, Before)
+        : UEAssist::Verify::NotVerifiable(FString::Printf(TEXT("%s introuvable après l'écriture."), *Property));
+    return FString::Printf(TEXT("%s.%s: %s -> %s"), *Actor->GetActorLabel(), *Property, *Before.Left(300), *UEAssist::Reflection::GetValueText(bReadable ? After : Target).Left(300));
 }
 
-FString FUEAssistAgentTools::TransformActor(const FJsonObject& Args, bool& bOutError)
+FString FUEAssistAgentTools::TransformActor(const FJsonObject& Args, bool& bOutError, FUEAssistVerification& OutCheck)
 {
     bOutError = true;
     FString Reason;
@@ -482,10 +545,13 @@ FString FUEAssistAgentTools::TransformActor(const FJsonObject& Args, bool& bOutE
     Actor->SetActorScale3D(NewScale);
     Actor->PostEditMove(true);
     bOutError = false;
+    // The line above repeats the request; the verdict says what the actor holds (quaternion angle for rotations).
+    OutCheck = UEAssist::Verify::CheckTransform(NewLocation, NewRotation, NewScale, Actor->GetActorLocation(), Actor->GetActorRotation(), Actor->GetActorScale3D(),
+        Actor->GetRootComponent() != nullptr);
     return FString::Printf(TEXT("%s now at %s, rotation %s, scale %s."), *Actor->GetActorLabel(), *Vec(NewLocation), *NewRotation.ToString(), *NewScale.ToString());
 }
 
-FString FUEAssistAgentTools::DeleteActor(const FString& ActorName, bool& bOutError)
+FString FUEAssistAgentTools::DeleteActor(const FString& ActorName, bool& bOutError, FUEAssistVerification& OutCheck)
 {
     bOutError = true;
     FString Reason;
@@ -508,11 +574,15 @@ FString FUEAssistAgentTools::DeleteActor(const FString& ActorName, bool& bOutErr
         return TEXT("Refused by the user.");
     }
     const FScopedTransaction Transaction(FText::FromString(TEXT("UE Assist : supprimer ") + Label));
+    // Taken before the deletion: labels are not unique, the actor itself is checked afterwards.
+    const TWeakObjectPtr<AActor> Deleted(Actor);
+    const ULevel* Level = Actor->GetLevel();
     if (!EditorWorld()->EditorDestroyActor(Actor, true))
     {
         return TEXT("Unreal could not delete this actor.");
     }
     bOutError = false;
+    OutCheck = UEAssist::Verify::CheckDeleted(Deleted, Level, Label);
     return FString::Printf(TEXT("%s deleted (Ctrl+Z to undo)."), *Label);
 }
 
@@ -557,7 +627,7 @@ bool FUEAssistAgentTools::IsBlockedConsoleCommand(const FString& Command)
     return Lower.IsEmpty() || Lower.Contains(TEXT("&&")) || Lower.Contains(TEXT("|"));
 }
 
-FString FUEAssistAgentTools::RunConsole(const FString& Command, bool& bOutError)
+FString FUEAssistAgentTools::RunConsole(const FString& Command, bool& bOutError, FUEAssistVerification& OutCheck)
 {
     bOutError = true;
     if (IsBlockedConsoleCommand(Command))
@@ -575,10 +645,15 @@ FString FUEAssistAgentTools::RunConsole(const FString& Command, bool& bOutError)
     FStringOutputDevice Output;
     const bool bHandled = GEditor->Exec(EditorWorld(), *Command, Output);
     bOutError = !bHandled;
+    if (bHandled)
+    {
+        // A console variable assignment is read back; any other command stays "not verifiable" (Execute says so).
+        OutCheck = UEAssist::Verify::CheckConsoleVariable(Command);
+    }
     return bHandled ? FString(TEXT("Command run. ")) + UEAssist::Agent::Fit(Output, 3000) : FString(TEXT("Unknown or rejected command."));
 }
 
-FString FUEAssistAgentTools::RunRegistryTool(const FString& Tool, const TSharedPtr<FJsonObject>& Args, bool& bOutError)
+FString FUEAssistAgentTools::RunRegistryTool(const FString& Tool, const TSharedPtr<FJsonObject>& Args, bool& bOutError, FUEAssistVerification& OutCheck)
 {
     FUEAssistActionPlan Plan;
     Plan.Summary = FString::Printf(TEXT("Agent : %s"), *Tool);
@@ -586,10 +661,30 @@ FString FUEAssistAgentTools::RunRegistryTool(const FString& Tool, const TSharedP
     Action.Tool = Tool;
     Action.Args = Args.IsValid() ? Args : MakeShared<FJsonObject>();
     Plan.Actions.Add(Action);
+    // Level state before the plan, for the read-back of write tools (reads have nothing to compare).
+    const FUEAssistAgentToolSpec* Spec = Find(Tool);
+    const bool bCheck = Spec && Spec->bWrites;
+    const FUEAssistLevelProbe Before = bCheck ? ReadLevelProbe() : FUEAssistLevelProbe();
     // Validation, permissions, confirmation and the undo transaction are those of the action plans.
     const FUEAssistToolResult Result = Registry->ApplyPlan(Plan, true);
     bOutError = !Result.bSuccess;
+    if (bCheck && Result.bSuccess)
+    {
+        // A creation tool must add exactly its actor cost: the count the plan validation charged for it.
+        const FUEAssistToolDef* Def = Registry->FindTool(Tool);
+        const int32 Expected = (Def && Def->Permission == EUEAssistPermission::Create && Def->ActorCost) ? Def->ActorCost(*Action.Args) : 0;
+        OutCheck = UEAssist::Verify::CheckLevelTool(Tool, Expected, Before, ReadLevelProbe());
+    }
     return Result.bCancelled ? FString(TEXT("Refused by the user.")) : Result.Message;
+}
+
+FUEAssistLevelProbe FUEAssistAgentTools::ReadLevelProbe() const
+{
+    UWorld* World = EditorWorld();
+    FUEAssistLevelProbe Probe = UEAssist::Verify::ProbeLevel(World ? World->GetCurrentLevel() : nullptr);
+    FString Reason;
+    Probe.bWritable = CanWriteLevel(Reason);
+    return Probe;
 }
 
 #undef LOCTEXT_NAMESPACE

@@ -1,7 +1,7 @@
 {
   "FileVersion": 3,
-  "Version": 9,
-  "VersionName": "0.8.0-prealpha",
+  "Version": 10,
+  "VersionName": "0.9.0-prealpha",
   "FriendlyName": "UE Assist",
   "Description": "Editor-only AI assistant for Unreal Engine 5.8: chat with memory and attachments, agent mode with editor tools, local GGUF models through llama-server with automatic GPU offload and vision, local image generation with stable-diffusion.cpp, optional online providers (Anthropic, OpenAI-compatible; image, video and 3D jobs described in JSON), previewed Unreal actions in one undoable transaction, Python and C++ correction loops with backups, persistent task queue and project rules. Tools are also exposed to Unreal MCP and Epic's AI Assistant through the Toolset Registry.",
   "Category": "AI|Editor",

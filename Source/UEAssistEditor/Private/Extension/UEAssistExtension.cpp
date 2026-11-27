@@ -1,15 +1,25 @@
 #include "Extension/UEAssistExtension.h"
 
+#include "AI/UEAssistToolRanking.h"
 #include "Features/IModularFeatures.h"
 
 namespace
 {
-    /** Built-in behaviour: every tool, no extra rule, step budget from the settings. */
+    /**
+     * Built-in behaviour: every tool for online and strong local models, the tools relevant to the request for weak
+     * local models (UEAssist::ToolRanking), no extra rule, step budget from the settings.
+     */
     class FDefaultAgentPolicy final : public IUEAssistAgentPolicy
     {
     public:
         virtual int32 GetPriority() const override { return 0; }
         virtual FString GetName() const override { return TEXT("default"); }
+        virtual TArray<FUEAssistAgentToolSpec> SelectTools(const FUEAssistAgentContext& Context, const TArray<FUEAssistAgentToolSpec>& All) const override
+        {
+            const TArray<FUEAssistAgentStep> NoSteps;
+            const int32 Budget = UEAssist::ToolRanking::ToolBudget(All.Num(), Context.bOnline, Context.Profile);
+            return UEAssist::ToolRanking::Select(All, Context.Goal, Context.Steps ? *Context.Steps : NoSteps, Budget);
+        }
     };
 }
 

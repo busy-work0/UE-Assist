@@ -54,6 +54,8 @@ struct FUEAssistHttpStream::FShared
     FString ServedModel;
     FUEAssistUsage Usage;
     double TokensPerSecond = 0.0;
+    int32 DraftTokens = 0;
+    int32 DraftAcceptedTokens = 0;
     int32 ReasoningChars = 0;
     bool bSawEvent = false;
 
@@ -146,6 +148,13 @@ struct FUEAssistHttpStream::FShared
             if (Timings->TryGetNumberField(TEXT("predicted_per_second"), PerSecond))
             {
                 TokensPerSecond = PerSecond;
+            }
+            // Speculative decoding: tokens drafted and accepted for this answer (absent without a draft model).
+            int64 Drafted = 0;
+            if (Timings->TryGetNumberField(TEXT("draft_n"), Drafted))
+            {
+                DraftTokens = static_cast<int32>(Drafted);
+                DraftAcceptedTokens = static_cast<int32>(GetInt(Timings, TEXT("draft_n_accepted")));
             }
             // llama-server reports token counts in its timings rather than in an OpenAI "usage" block.
             if (Usage.InputTokens == 0 && Usage.OutputTokens == 0)
@@ -363,6 +372,8 @@ void FUEAssistHttpStream::Complete(FHttpResponsePtr Response, bool bConnected)
         Result.Text = Shared->FullText.TrimStartAndEnd();
         Result.Usage = Shared->Usage;
         Result.TokensPerSecond = Shared->TokensPerSecond;
+        Result.DraftTokens = Shared->DraftTokens;
+        Result.DraftAcceptedTokens = Shared->DraftAcceptedTokens;
         Result.Model = Shared->ServedModel.IsEmpty() ? Model : Shared->ServedModel;
     }
     Result.ProviderId = ProviderId;

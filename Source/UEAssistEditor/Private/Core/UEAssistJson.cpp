@@ -1,11 +1,26 @@
 #include "Core/UEAssistJson.h"
 
+#include "HAL/FileManager.h"
+#include "Misc/FileHelper.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 
 namespace UEAssist::Json
 {
+    bool SaveFile(const FString& Path, const TSharedRef<FJsonObject>& Object)
+    {
+        const FString Text = Serialize(Object);
+        const FString Temp = Path + TEXT(".tmp");
+        if (FFileHelper::SaveStringToFile(Text, *Temp, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM)
+            && IFileManager::Get().Move(*Path, *Temp, true, true, true, true))
+        {
+            return true;
+        }
+        IFileManager::Get().Delete(*Temp, false, true, true);
+        return FFileHelper::SaveStringToFile(Text, *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+    }
+
     TSharedPtr<FJsonObject> Parse(const FString& Text)
     {
         TSharedPtr<FJsonObject> Object;

@@ -45,6 +45,13 @@ namespace UEAssist::Reflection
             }
             return nullptr;
         }
+
+        // The one import of a text into a property value: SetValueText and CompareValueText must accept and read a
+        // text the same way (End only checked for null, as before), or the read-back would disagree with the write.
+        const TCHAR* ImportValue(const FPropertyTarget& Target, const FString& Text, void* Data, FOutputDevice& Errors)
+        {
+            return Target.Property->ImportText_Direct(*Text.TrimStartAndEnd(), Data, Target.Object, PPF_None, &Errors);
+        }
     }
 
     AActor* FindActor(UWorld* World, const FString& NameOrLabel)
@@ -162,7 +169,7 @@ namespace UEAssist::Reflection
         Property->InitializeValue(Scratch);
         Property->CopyCompleteValue(Scratch, Property->ContainerPtrToValuePtr<void>(Target.Object));
         FErrorCapture Errors;
-        const TCHAR* End = Property->ImportText_Direct(*Text.TrimStartAndEnd(), Scratch, Target.Object, PPF_None, &Errors);
+        const TCHAR* End = ImportValue(Target, Text, Scratch, Errors);
         if (!End)
         {
             Property->DestroyValue(Scratch);
@@ -179,6 +186,33 @@ namespace UEAssist::Reflection
         Property->DestroyValue(Scratch);
         FMemory::Free(Scratch);
         return true;
+    }
+
+    bool CompareValueText(const FPropertyTarget& Target, const FString& Text, bool& bOutIdentical, FString& OutExpected)
+    {
+        bOutIdentical = false;
+        OutExpected.Reset();
+        if (!Target.Object || !Target.Property)
+        {
+            return false;
+        }
+        // Same scratch as SetValueText: a copy of the current value, the object itself is never touched.
+        FProperty* Property = Target.Property;
+        const void* Current = Property->ContainerPtrToValuePtr<void>(Target.Object);
+        void* Scratch = FMemory::Malloc(Property->GetSize(), Property->GetMinAlignment());
+        Property->InitializeValue(Scratch);
+        Property->CopyCompleteValue(Scratch, Current);
+        FErrorCapture Errors;
+        const bool bParsed = ImportValue(Target, Text, Scratch, Errors) != nullptr;
+        if (bParsed)
+        {
+            bOutIdentical = Property->Identical(Current, Scratch, PPF_None);
+            // Delta == Data: the whole value, in the format of GetValueText.
+            Property->ExportText_Direct(OutExpected, Scratch, Scratch, Target.Object, PPF_None);
+        }
+        Property->DestroyValue(Scratch);
+        FMemory::Free(Scratch);
+        return bParsed;
     }
 
     TArray<FString> DescribeProperties(const UObject* Object, int32 MaxProperties, const FString& Filter)

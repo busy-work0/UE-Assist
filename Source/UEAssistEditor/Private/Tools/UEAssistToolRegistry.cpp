@@ -122,6 +122,21 @@ namespace
 
 }
 
+bool FUEAssistToolRegistry::IsAIActor(const AActor* Actor)
+{
+    if (!IsValid(Actor))
+    {
+        return false;
+    }
+    if (Actor->Tags.Contains(AITag))
+    {
+        return true;
+    }
+    // Exactly the plugin's folder (or a subfolder), never a user folder that merely starts the same way.
+    const FString Folder = Actor->GetFolderPath().ToString();
+    return Folder == TEXT("UE_ASSIST") || Folder.StartsWith(TEXT("UE_ASSIST/"));
+}
+
 FUEAssistToolRegistry::FUEAssistToolRegistry()
 {
     RegisterBuiltInTools();
@@ -366,13 +381,7 @@ void FUEAssistToolRegistry::RegisterBuiltInTools()
             TArray<AActor*> ToDelete;
             for (AActor* Actor : Context.Level->Actors)
             {
-                if (!IsValid(Actor))
-                {
-                    continue;
-                }
-                const FString Folder = Actor->GetFolderPath().ToString();
-                // Exactly the plugin's folder (or a subfolder), never a user folder that merely starts the same way.
-                if (Actor->Tags.Contains(AITag) || Folder == TEXT("UE_ASSIST") || Folder.StartsWith(TEXT("UE_ASSIST/")))
+                if (FUEAssistToolRegistry::IsAIActor(Actor))
                 {
                     ToDelete.Add(Actor);
                 }

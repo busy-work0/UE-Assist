@@ -27,6 +27,11 @@ struct FUEAssistServerCaps
     bool bFitTarget = false;
     bool bMmproj = false;
     bool bApiKey = false;
+    // Speculative decoding with a draft model, current option names (--spec-draft-model, --spec-draft-ngl,
+    // --spec-draft-n-max). Older builds named them differently (-md, --draft-max, now removed): not used there.
+    bool bSpecDraft = false;
+    // KV cache type of the draft context (--spec-draft-type-k / --spec-draft-type-v).
+    bool bSpecDraftCacheType = false;
 };
 
 struct FUEAssistTuningInput
@@ -47,6 +52,9 @@ struct FUEAssistTuningInput
     int32 FallbackLevel = 0;
     // VRAM taken next to the model, such as a vision projector (mmproj): removed from the layer budget.
     int64 ExtraGpuMiB = 0;
+    // VRAM reserved for a speculative-decoding draft model (weights, KV cache, buffers): removed from the layer estimate,
+    // like the projector (--fit measures both itself). 0 = no draft.
+    int64 DraftGpuMiB = 0;
     // Free system RAM when the model is loaded (0 = unknown). Weights that fit neither in VRAM nor in RAM are read
     // from the disk through the memory-mapped file: it works, but slowly.
     int64 FreeRamMiB = 0;
@@ -91,6 +99,8 @@ namespace UEAssist::Tuning
     UEASSISTEDITOR_API TArray<FUEAssistDeviceInfo> ParseNvidiaSmi(const FString& Output);
     UEASSISTEDITOR_API int32 ProfileContext(EUEAssistPerformanceProfile Profile);
     UEASSISTEDITOR_API double KvBytesPerElement(const FString& CacheType);
+    // Compute buffers of the model: 350 MiB + 0.03 MiB per context token (one formula for the offload and the draft check).
+    UEASSISTEDITOR_API double ComputeBufferMiB(int32 ContextSize);
 
     /**
      * Offload formula:
@@ -105,9 +115,12 @@ namespace UEAssist::Tuning
     // bDisableThinking adds --reasoning-budget 0 so reasoning models answer directly.
     // ProjectorPath (optional) loads a vision projector with --mmproj.
     // ApiKey (optional) requires that key on every request (--api-key), so other programs cannot use the local server.
-    UEASSISTEDITOR_API FString BuildServerArguments(const FUEAssistTuning& Tuning, const FUEAssistServerCaps& Caps, const FString& ModelPath, int32 Port, const FString& LogFile, bool bDisableThinking, const FString& ProjectorPath = FString(), const FString& ApiKey = FString());
+    // DraftPath + DraftMax (optional) add speculative decoding: the draft fully on the GPU (its VRAM is in the --fit
+    // margin through FUEAssistTuningInput::DraftGpuMiB), DraftMax tokens per step, its KV cache typed like the model's.
+    UEASSISTEDITOR_API FString BuildServerArguments(const FUEAssistTuning& Tuning, const FUEAssistServerCaps& Caps, const FString& ModelPath, int32 Port, const FString& LogFile, bool bDisableThinking, const FString& ProjectorPath = FString(), const FString& ApiKey = FString(), const FString& DraftPath = FString(), int32 DraftMax = 0);
 
-    UEASSISTEDITOR_API bool ParseOffloadedLayers(const FString& LogText, int32& OutOffloaded, int32& OutTotal);
+    // ModelBlocks > 0 (a draft model is loaded too): the last line of the model itself (blocks + output layer).
+    UEASSISTEDITOR_API bool ParseOffloadedLayers(const FString& LogText, int32& OutOffloaded, int32& OutTotal, int32 ModelBlocks = 0);
     UEASSISTEDITOR_API bool LooksLikeOutOfMemory(const FString& LogText);
     // Clear explanation for a known load failure in the llama-server log (model too recent for this llama.cpp,
     // corrupt or partial file...); empty when the log shows none.

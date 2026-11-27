@@ -30,6 +30,17 @@ struct UEASSISTEDITOR_API FUEAssistGgufInfo
     TArray<FString> TensorRoots;
     int64 RepeatingLayerBytes = 0;
     int64 NonRepeatingBytes = 0;
+    // Tokenizer facts llama.cpp compares before using a draft model (speculative decoding): tokenizer.ggml.model,
+    // number of tokens, BOS/EOS ids and their add flags (-1 when the file does not say).
+    FString TokenizerModel;
+    int32 VocabSize = 0;
+    int32 BosTokenId = -1;
+    int32 EosTokenId = -1;
+    int32 AddBos = -1;
+    int32 AddEos = -1;
+    // VocabPrefixHashes[k] = FNV-1a 64 of the token texts of ids [5, VocabSize - k), k = 0..min(128, VocabSize).
+    // Two vocabularies whose sizes differ by up to 128 compare on their common part without keeping the token list.
+    TArray<uint64> VocabPrefixHashes;
 
     int64 AverageLayerBytes() const
     {

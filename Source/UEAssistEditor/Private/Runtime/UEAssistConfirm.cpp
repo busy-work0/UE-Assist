@@ -9,17 +9,27 @@ namespace
         static TOptional<bool> Override;
         return Override;
     }
+
+    uint32& ConfirmRefusals()
+    {
+        static uint32 Count = 0;
+        return Count;
+    }
 }
 
 namespace UEAssist
 {
     bool Confirm(const FText& Title, const FText& Message)
     {
-        if (ConfirmOverride().IsSet())
-        {
-            return ConfirmOverride().GetValue();
-        }
-        return FMessageDialog::Open(EAppMsgType::YesNo, Message, Title) == EAppReturnType::Yes;
+        const bool bYes = ConfirmOverride().IsSet() ? ConfirmOverride().GetValue()
+            : FMessageDialog::Open(EAppMsgType::YesNo, Message, Title) == EAppReturnType::Yes;
+        ConfirmRefusals() += bYes ? 0u : 1u;
+        return bYes;
+    }
+
+    uint32 GetRefusalCount()
+    {
+        return ConfirmRefusals();
     }
 
     void SetConfirmOverrideForTests(TOptional<bool> Answer)

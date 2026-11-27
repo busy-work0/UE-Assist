@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Dom/JsonObject.h"
 #include "Tools/UEAssistToolRegistry.h"
+#include "Tools/UEAssistVerify.h"
 
 /** A tool the agent may call. Read tools run at once; write tools follow the project rules (confirmation, transaction). */
 struct FUEAssistAgentToolSpec
@@ -23,6 +24,9 @@ struct FUEAssistAgentStep
     bool bError = false;
     // Same call as an earlier step: not run again.
     bool bRepeat = false;
+    // Read-back of a successful write (None for reads, failures, refusals and repeats): the explicit input of the
+    // reliability statistics and of agent policies (FUEAssistAgentContext::Steps).
+    EUEAssistVerdict Verdict = EUEAssistVerdict::None;
 };
 
 /**

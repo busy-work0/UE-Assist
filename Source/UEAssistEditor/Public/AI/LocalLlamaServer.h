@@ -26,6 +26,13 @@ struct FUEAssistServerStatus
     // Vision projector loaded with the model (mmproj): the model can read images.
     bool bVision = false;
     FString ProjectorPath;
+    // Speculative decoding: draft model loaded with the model (empty: none), tokens drafted per step (--spec-draft-n-max),
+    // expected speedup, and the drafted / accepted tokens llama-server reported since the load.
+    FString DraftPath;
+    int32 DraftMax = 0;
+    double DraftSpeedup = 1.0;
+    int64 DraftedTokens = 0;
+    int64 AcceptedDraftTokens = 0;
     // Required on every request when not empty (random per launch, never logged).
     FString ApiKey;
     bool bHasGpu = false;
@@ -62,6 +69,8 @@ public:
     FString GetBaseUrl() const;
     const FUEAssistServerStatus& GetStatus() const { return Status; }
     void ReportTokensPerSecond(double TokensPerSecond);
+    // Timings of one answer (draft_n, draft_n_accepted): status line, and the acceptance learned for this pair of files.
+    void ReportDraftAcceptance(int32 Drafted, int32 Accepted);
     FString DescribeStatus() const;
 
     static FString GetServerLogPath();
@@ -100,6 +109,8 @@ private:
     int32 SkippedBuilds = 0;
     // The projector made the load fail (wrong model, too recent): the model runs without vision until the next change.
     bool bSkipProjector = false;
+    // The draft model made the load fail or squeezed the model: no speculative decoding until the next change.
+    bool bSkipDraft = false;
     // Slow models the user agreed to load during this session (path).
     TSet<FString> AcceptedSlowModels;
     bool bShuttingDown = false;

@@ -8,6 +8,9 @@ namespace UEAssist::Json
 {
     UEASSISTEDITOR_API TSharedPtr<FJsonObject> Parse(const FString& Text);
     UEASSISTEDITOR_API FString Serialize(const TSharedRef<FJsonObject>& Object);
+    // Writes Path.tmp, then replaces Path with it, so a crash mid-write never truncates the file. Falls back to a direct
+    // write when the move fails (file locked by another program). UTF-8 without BOM.
+    UEASSISTEDITOR_API bool SaveFile(const FString& Path, const TSharedRef<FJsonObject>& Object);
 
     // Dotted path lookup ("content.video_url", "data.0.url").
     UEASSISTEDITOR_API TSharedPtr<FJsonValue> GetPath(const TSharedPtr<FJsonObject>& Root, const FString& DottedPath);

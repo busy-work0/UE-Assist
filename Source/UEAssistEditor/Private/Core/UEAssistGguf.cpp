@@ -65,6 +65,18 @@ namespace
             Skip(Read<uint64>());
         }
 
+        // The next Num bytes where they lie in the buffer (nullptr past the end), then skips them.
+        const uint8* ReadBytes(uint64 Num)
+        {
+            if (!Require(Num))
+            {
+                return nullptr;
+            }
+            const uint8* Data = Bytes.GetData() + Offset;
+            Offset += Num;
+            return Data;
+        }
+
         uint64 Tell() const { return Offset; }
         bool Failed() const { return bFailed; }
         // Malformed content (unknown type...): reading more of the file would not help.
@@ -164,6 +176,68 @@ namespace
         Cursor.Skip(Size * Count);
         return false;
     }
+
+    constexpr uint64 FnvOffset = 14695981039346656037ull;
+    constexpr uint64 FnvPrime = 1099511628211ull;
+
+    uint64 Fnv1a(uint64 Hash, const uint8* Data, uint64 Num)
+    {
+        for (uint64 Index = 0; Index < Num; ++Index)
+        {
+            Hash = (Hash ^ Data[Index]) * FnvPrime;
+        }
+        return Hash;
+    }
+
+    // tokenizer.ggml.tokens: counts the tokens and hashes their texts where they lie in the header buffer (no string is
+    // built). llama.cpp checks ids 5 and up, over the smaller vocabulary, with up to 128 tokens of difference: the hash
+    // of every prefix that drops 0 to 128 tokens at the end is kept.
+    void ReadTokenTexts(FCursor& Cursor, FUEAssistGgufInfo& Info)
+    {
+        const uint32 ElemType = Cursor.Read<uint32>();
+        const uint64 Count = Cursor.Read<uint64>();
+        if (ElemType != GGUF_STRING)
+        {
+            const uint64 Size = ScalarSize(ElemType);
+            if (Size == 0)
+            {
+                Cursor.Fail();
+            }
+            else
+            {
+                Cursor.Skip(Size * Count);
+            }
+            return;
+        }
+        constexpr uint64 FirstCheckedId = 5;
+        const uint64 Kept = FMath::Min<uint64>(Count, 128);
+        TArray<uint64> Hashes;
+        Hashes.SetNumZeroed(static_cast<int32>(Kept) + 1);
+        uint64 Hash = FnvOffset;
+        for (uint64 Index = 0; Index <= Count && !Cursor.Failed(); ++Index)
+        {
+            if (Index + Kept >= Count)
+            {
+                Hashes[static_cast<int32>(Count - Index)] = Hash;
+            }
+            if (Index == Count)
+            {
+                break;
+            }
+            const uint64 Len = Cursor.Read<uint64>();
+            const uint8* Text = Cursor.ReadBytes(Len);
+            if (Text && Index >= FirstCheckedId)
+            {
+                Hash = Fnv1a(Hash, reinterpret_cast<const uint8*>(&Len), sizeof(Len));
+                Hash = Fnv1a(Hash, Text, Len);
+            }
+        }
+        if (!Cursor.Failed())
+        {
+            Info.VocabSize = static_cast<int32>(FMath::Min<uint64>(Count, static_cast<uint64>(MAX_int32)));
+            Info.VocabPrefixHashes = MoveTemp(Hashes);
+        }
+    }
 }
 
 namespace UEAssist::Gguf
@@ -203,6 +277,12 @@ namespace UEAssist::Gguf
         {
             const FString Key = Cursor.ReadString();
             const uint32 Type = Cursor.Read<uint32>();
+            // The token list is hashed in place rather than skipped: it decides whether a draft model fits this one.
+            if (Type == GGUF_ARRAY && Key == TEXT("tokenizer.ggml.tokens"))
+            {
+                ReadTokenTexts(Cursor, Info);
+                continue;
+            }
             int64 IntValue = 0;
             FString StringValue;
             if (ReadValue(Cursor, Type, IntValue, StringValue))
@@ -252,6 +332,16 @@ namespace UEAssist::Gguf
             Info.bChatTemplate = true;
             Info.bThinking = Template->Contains(TEXT("<think>")) || Template->Contains(TEXT("enable_thinking")) || Template->Contains(TEXT("reasoning_content"));
         }
+        Info.TokenizerModel = Strings.FindRef(TEXT("tokenizer.ggml.model"));
+        auto GetTokenizerInt = [&Ints](const TCHAR* Key) -> int32
+        {
+            const int64* Found = Ints.Find(Key);
+            return Found ? static_cast<int32>(*Found) : -1;
+        };
+        Info.BosTokenId = GetTokenizerInt(TEXT("tokenizer.ggml.bos_token_id"));
+        Info.EosTokenId = GetTokenizerInt(TEXT("tokenizer.ggml.eos_token_id"));
+        Info.AddBos = GetTokenizerInt(TEXT("tokenizer.ggml.add_bos_token"));
+        Info.AddEos = GetTokenizerInt(TEXT("tokenizer.ggml.add_eos_token"));
         const FString Arch = Info.Architecture;
         auto GetInt = [&Ints, &Arch](const TCHAR* Suffix) -> int32
         {

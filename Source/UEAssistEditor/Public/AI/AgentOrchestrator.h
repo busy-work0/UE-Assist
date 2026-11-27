@@ -5,6 +5,7 @@
 #include "AI/UEAssistAgent.h"
 #include "AI/UEAssistProposal.h"
 #include "Containers/Ticker.h"
+#include "Core/UEAssistModelProfile.h"
 #include "Runtime/UEAssistTaskStore.h"
 #include "Tools/UEAssistToolRegistry.h"
 
@@ -156,6 +157,11 @@ private:
         TArray<FUEAssistAgentStep> AgentSteps;
         int32 AgentStrikes = 0;
         bool bAgentFinalOnly = false;
+        // Local agent: profile of the model the provider really loads (read once; empty path online) and what this
+        // task's steps taught about it (format: valid step; tool: call worked). Stored once, when the task ends.
+        FUEAssistModelProfile AgentProfile;
+        FUEAssistEvidence AgentFormatEvidence;
+        FUEAssistEvidence AgentToolEvidence;
     };
 
     FUEAssistRequest MakeRequest(const FString& Prompt, ERole Role) const;

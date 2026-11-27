@@ -36,6 +36,14 @@ enum class EUEAssistReviewMode : uint8
     Double UMETA(DisplayName="Double revue (deux relecteurs)")
 };
 
+UENUM()
+enum class EUEAssistSpeculativeMode : uint8
+{
+    // A small model of the same vocabulary drafts tokens when it helps and fits (UEAssist::Speculative::Plan).
+    Auto UMETA(DisplayName="Auto"),
+    Off UMETA(DisplayName="Désactivé")
+};
+
 /**
  * Per-user settings: machine paths, hardware tuning and online accounts, saved in Saved/Config (not shared).
  * Note: Unreal still reads a Config/DefaultEditorPerProjectUserSettings.ini shipped with a project as defaults, so a
@@ -108,6 +116,9 @@ public:
 
     UPROPERTY(EditAnywhere, Config, Category="Local|Avancé", meta=(DisplayName="Autoriser le raisonnement (thinking) du modèle local", ToolTip="Les modèles qui « réfléchissent » (Qwen3.x, DeepSeek-R1...) sont bien plus lents sur un petit GPU et peuvent épuiser leur budget avant de répondre. Désactivé : réponse directe."))
     bool bLocalModelThinking = false;
+
+    UPROPERTY(EditAnywhere, Config, Category="Local|Avancé", meta=(DisplayName="Décodage spéculatif", ToolTip="Auto : si le dossier du modèle (ou la liste récente) contient un petit modèle du même vocabulaire, au plus 1/8 des paramètres, et qu'il tient en VRAM à côté du modèle entier, il propose des tokens que le modèle vérifie en un seul passage. Même texte, réponse plus rapide. Jamais avec la vision. Désactivé : jamais."))
+    EUEAssistSpeculativeMode SpeculativeMode = EUEAssistSpeculativeMode::Auto;
 
     UPROPERTY(EditAnywhere, Config, Category="Local|Vision", meta=(DisplayName="Lire les images avec le modèle local", ToolTip="Charge le projecteur vision (fichier mmproj*.gguf) à côté du modèle quand il existe : le modèle peut alors lire les images jointes. Coûte un peu de VRAM."))
     bool bEnableVision = true;

@@ -199,6 +199,7 @@ void FLocalLlamaProvider::Finish(uint64 CallId, FUEAssistResponse&& Response, co
         Response.DurationSeconds = FPlatformTime::Seconds() - CallStart;
     }
     Server->ReportTokensPerSecond(Response.TokensPerSecond);
+    Server->ReportDraftAcceptance(Response.DraftTokens, Response.DraftAcceptedTokens);
     if (OnComplete)
     {
         OnComplete(Response);

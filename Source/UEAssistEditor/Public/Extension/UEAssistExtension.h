@@ -17,7 +17,9 @@
  *  - add agent tools (read or write). Write tools always go through UE Assist's safety: project rules, confirmation,
  *    one undoable transaction. An extension cannot replace a built-in tool or bypass the rules;
  *  - provide an agent policy (tool selection, extra instructions, step budget). The policy with the highest priority
- *    is used; without any extension, the built-in default policy runs.
+ *    is used; without any extension, the built-in default policy runs: every tool for online and strong local models,
+ *    the tools relevant to the request for weak local models (UEAssist::ToolRanking in AI/UEAssistToolRanking.h, which
+ *    an extension policy can call as well).
  */
 
 /** Information the agent policy receives for each step. */
@@ -28,7 +30,8 @@ struct FUEAssistAgentContext
     bool bOnline = false;
     FString ProviderId;
     FString ModelPath;
-    // Local model: facts from the file and calibration results (size, vision, reliability, speed).
+    // Local model: facts from the file, calibration results and what earlier real tasks taught (size, vision,
+    // reliability, speed), read when the task started. Empty path online.
     FUEAssistModelProfile Profile;
     const TArray<FUEAssistAgentStep>* Steps = nullptr;
 };
@@ -55,6 +58,10 @@ struct FUEAssistExtensionTool
 {
     FUEAssistAgentToolSpec Spec;
     TFunction<FString(const TSharedPtr<FJsonObject>& Args, bool& bOutError)> Execute;
+    // Optional, write tools: reads the state back after a successful Execute (game thread, read-only, after the undo
+    // transaction) and returns Verified or Mismatch with its line, built with UEAssist::Verify. Without it the write
+    // counts as not verifiable and the observation is left exactly as Execute returned it.
+    TFunction<FUEAssistVerification(const TSharedPtr<FJsonObject>& Args)> Verify;
 };
 
 class UEASSISTEDITOR_API IUEAssistExtension : public IModularFeature

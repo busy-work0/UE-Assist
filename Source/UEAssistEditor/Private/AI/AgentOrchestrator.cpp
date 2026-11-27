@@ -26,6 +26,7 @@
 #include "Core/UEAssistTuning.h"
 #include "Extension/UEAssistExtension.h"
 #include "Tools/UEAssistAgentTools.h"
+#include "Tools/UEAssistVerify.h"
 
 #define LOCTEXT_NAMESPACE "UEAssistOrchestrator"
 
@@ -118,6 +119,18 @@ namespace
             }
         }
         return Result;
+    }
+
+    // Model file loaded by a local provider: the main model for the director, the coder model (which falls back to
+    // the main one) for the other local roles. Empty for online providers.
+    FString LocalModelOf(const FString& ProviderId)
+    {
+        const UUEAssistSettings* Settings = GetDefault<UUEAssistSettings>();
+        if (ProviderId == TEXT("local-director"))
+        {
+            return Settings->GetMainModel();
+        }
+        return ProviderId.StartsWith(TEXT("local-")) ? Settings->GetCoderModel() : FString();
     }
 
     FString ProjectRelative(const FString& Path)
@@ -649,6 +662,11 @@ void FAgentOrchestrator::StartTask(const FString& TaskId)
     case EUEAssistRouteKind::Agent:
         Run.AgentTools = MakeShared<FUEAssistAgentTools>(Tools);
         Run.AgentPolicy = UEAssist::Extensions::GetAgentPolicy();
+        if (const FString ModelPath = LocalModelOf(Run.Route.ProviderId); !ModelPath.IsEmpty())
+        {
+            // The model the agent really runs on (the coder model when one is set), read once for the whole task.
+            Run.AgentProfile = UEAssist::ModelProfiles::Get(ModelPath);
+        }
         FUEAssistRunLogger::Append(FString::Printf(TEXT("%s : agent, politique « %s », extensions : %s."), *TaskId, *Run.AgentPolicy->GetName(),
             *(UEAssist::Extensions::Describe().IsEmpty() ? FString(TEXT("aucune")) : UEAssist::Extensions::Describe())));
         RunAgentStep(Run.Id);
@@ -861,16 +879,23 @@ void FAgentOrchestrator::RunAgentStep(uint64 RunId)
     AgentContext.Goal = Run.Spec.Prompt;
     AgentContext.bOnline = Run.Route.Engine == EUEAssistEngine::Online;
     AgentContext.ProviderId = Run.Route.ProviderId;
-    AgentContext.ModelPath = AgentContext.bOnline ? FString() : GetDefault<UUEAssistSettings>()->GetMainModel();
-    if (!AgentContext.ModelPath.IsEmpty())
-    {
-        AgentContext.Profile = UEAssist::ModelProfiles::Get(AgentContext.ModelPath);
-    }
+    // Profile read once when the task started: stable for the whole task (the tool budget cannot change mid-task);
+    // what the task teaches is stored when it ends.
+    AgentContext.ModelPath = Run.AgentProfile.Path;
+    AgentContext.Profile = Run.AgentProfile;
     AgentContext.Steps = &Run.AgentSteps;
     const int32 MaxSteps = FMath::Clamp(Run.AgentPolicy->GetMaxSteps(AgentContext, GetDefault<UUEAssistSettings>()->AgentMaxSteps), 2, 100);
     const TArray<FUEAssistAgentToolSpec> Selected = Run.AgentPolicy->SelectTools(AgentContext, Run.AgentTools->GetSpecs());
+    const int32 Available = Run.AgentTools->GetSpecs().Num();
+    const int32 ShownBefore = Run.AgentStepTools.IsEmpty() ? Available : Run.AgentStepTools.Num();
     // Only known tools: a policy may narrow the list, never invent tools.
     Run.AgentStepTools = Selected.FilterByPredicate([this](const FUEAssistAgentToolSpec& Spec) { return Run.AgentTools->Find(Spec.Name) != nullptr; });
+    if (Run.AgentStepTools.Num() != ShownBefore)
+    {
+        // The policy narrowed the catalog (weak local model) or added a tool to it: logged only when the set changes.
+        FUEAssistRunLogger::Append(FString::Printf(TEXT("%s : agent, %d outil(s) sur %d montré(s) au modèle : %s."), *Run.TaskId, Run.AgentStepTools.Num(), Available,
+            *FString::JoinBy(Run.AgentStepTools, TEXT(", "), [](const FUEAssistAgentToolSpec& Spec) { return Spec.Name; })));
+    }
     Run.AgentMaxSteps = MaxSteps;
     Run.AgentExtraInstructions = Run.AgentPolicy->GetExtraInstructions(AgentContext);
     const int32 StepNumber = Run.AgentSteps.Num() + 1;
@@ -924,7 +949,13 @@ void FAgentOrchestrator::OnAgentResponse(uint64 RunId, const FUEAssistResponse& 
 
     FUEAssistAgentStep Step;
     FString Error;
-    if (!UEAssist::Agent::ParseStep(Response.Text, Step, Error) || (Step.Tool != UEAssist::Agent::FinalTool && !Run.AgentTools->Find(Step.Tool)))
+    const bool bValidStep = UEAssist::Agent::ParseStep(Response.Text, Step, Error) && (Step.Tool == UEAssist::Agent::FinalTool || Run.AgentTools->Find(Step.Tool) != nullptr);
+    if (!Run.AgentProfile.Path.IsEmpty())
+    {
+        // Format evidence: every answer of a local model is one trial, passed by a valid step with a known tool.
+        UEAssist::Reliability::Observe(Run.AgentFormatEvidence, bValidStep);
+    }
+    if (!bValidStep)
     {
         // Grammar-constrained output rarely fails; one corrected retry, then the task stops cleanly.
         if (Run.FormatRetries++ < MaxFormatRetries)
@@ -956,6 +987,8 @@ void FAgentOrchestrator::OnAgentResponse(uint64 RunId, const FUEAssistResponse& 
         return;
     }
 
+    // Refusals counted before the call: a refusal during it is the user's decision, not the model's error.
+    const uint32 RefusalsBefore = UEAssist::GetRefusalCount();
     const int32 Repeat = UEAssist::Agent::FindRepeat(Run.AgentSteps, Step.Tool, Step.Args);
     if (Repeat != INDEX_NONE)
     {
@@ -968,16 +1001,39 @@ void FAgentOrchestrator::OnAgentResponse(uint64 RunId, const FUEAssistResponse& 
     else
     {
         SetStatus(RunId, FString::Printf(TEXT("Agent : %s..."), *Step.Tool));
-        Step.Observation = Run.AgentTools->Execute(Step.Tool, Step.Args, Step.bError);
-        FUEAssistRunLogger::Append(FString::Printf(TEXT("%s : agent %s -> %s"), *Run.TaskId, *UEAssist::Agent::DescribeCall(Step.Tool, Step.Args, 200), *Step.Observation.Left(200).Replace(TEXT("\n"), TEXT(" "))));
+        // A successful write is read back by the tools: the verdict ends the observation and stays on the step for the
+        // policies and the reliability statistics. It never changes bError (a mismatch is a write that happened).
+        FUEAssistVerification Check;
+        Step.Observation = Run.AgentTools->Execute(Step.Tool, Step.Args, Step.bError, Check);
+        Step.Verdict = Check.Verdict;
+        FUEAssistRunLogger::Append(FString::Printf(TEXT("%s : agent %s -> %s%s"), *Run.TaskId, *UEAssist::Agent::DescribeCall(Step.Tool, Step.Args, 200), *Step.Observation.Left(200).Replace(TEXT("\n"), TEXT(" ")),
+            Check.Verdict == EUEAssistVerdict::None ? TEXT("") : *FString::Printf(TEXT(" [%s]"), UEAssist::Verify::VerdictName(Check.Verdict))));
     }
     if (!IsCurrent(RunId))
     {
         // Cancelled while a confirmation dialog was open.
         return;
     }
+    if (!Run.AgentProfile.Path.IsEmpty())
+    {
+        // Tool evidence: a repeat or an error fails, unless the user refused the call or the level could not be
+        // written (Play In Editor, no level, level outside the allowed roots): those say nothing about the model.
+        const FUEAssistAgentToolSpec* Spec = Run.AgentTools->Find(Step.Tool);
+        FString Why;
+        const bool bDeclined = !Step.bRepeat && (UEAssist::GetRefusalCount() != RefusalsBefore
+            || (Step.bError && Spec && Spec->bWrites && Tools.IsValid() && !Tools->CheckLevelWriteAccess(Why))
+            || (Step.bError && Run.AgentTools->IsForbiddenByRules(Step.Tool)));
+        // A read-back decides when one ran (Verified passes, Mismatch fails); otherwise the call's own result does.
+        const TOptional<bool> Verified = Step.Verdict == EUEAssistVerdict::Verified ? TOptional<bool>(true)
+            : (Step.Verdict == EUEAssistVerdict::Mismatch ? TOptional<bool>(false) : TOptional<bool>());
+        const TOptional<bool> Outcome = UEAssist::Reliability::ToolOutcome(Step.bError, Step.bRepeat, bDeclined, Verified);
+        if (Outcome.IsSet())
+        {
+            UEAssist::Reliability::Observe(Run.AgentToolEvidence, Outcome.GetValue());
+        }
+    }
     Emit(RunId, FString::Printf(TEXT("[%d] %s\n  -> %s\n  <- %s%s\n"), Run.AgentSteps.Num() + 1, *Step.Thought.Left(300), *UEAssist::Agent::DescribeCall(Step.Tool, Step.Args, 200),
-        Step.bError ? TEXT("(échec) ") : TEXT(""), *UEAssist::Agent::Fit(Step.Observation, 400).Replace(TEXT("\n"), TEXT("\n     "))));
+        Step.bError ? TEXT("(échec) ") : Step.Verdict == EUEAssistVerdict::Mismatch ? TEXT("(écart) ") : TEXT(""), *UEAssist::Agent::Fit(Step.Observation, 400).Replace(TEXT("\n"), TEXT("\n     "))));
 
     // Three failures or repeats in a row: the agent is stuck, the next step must answer.
     Run.AgentStrikes = Step.bError ? Run.AgentStrikes + 1 : 0;
@@ -1805,6 +1861,15 @@ void FAgentOrchestrator::FinishRun(uint64 RunId, FUEAssistTaskResult&& Result, E
     }
     Result.Status = Status;
     Result.Response.Usage = Run.Usage;
+
+    // Local agent: what the task's steps taught about the model, stored once (never by test orchestrators). A cancel or
+    // a transport failure adds no evidence; the steps answered before it count.
+    FUEAssistModelProfile Learned;
+    if (bRecordCapabilities && UEAssist::ModelProfiles::RecordRun(Run.AgentProfile, Run.AgentFormatEvidence, Run.AgentToolEvidence, &Learned))
+    {
+        FUEAssistRunLogger::Append(FString::Printf(TEXT("%s : profil du modèle appris (%d étape(s) réelle(s) en tout) : format %.0f %%, outils %.0f %%, fiabilité agent >= %.0f %%."),
+            *Run.TaskId, Learned.RunFormat.Count, Learned.FormatReliability() * 100.0, Learned.ToolReliability() * 100.0, Learned.AgentReliabilityLowerBound() * 100.0));
+    }
 
     if (FUEAssistTaskRecord* Record = Store.Find(Run.TaskId))
     {

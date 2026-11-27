@@ -140,6 +140,9 @@ struct FUEAssistResponse
     FString Model;
     double DurationSeconds = 0.0;
     double TokensPerSecond = 0.0;
+    // Speculative decoding (llama-server timings draft_n / draft_n_accepted): 0 without a draft model.
+    int32 DraftTokens = 0;
+    int32 DraftAcceptedTokens = 0;
     FUEAssistUsage Usage;
 };
 
