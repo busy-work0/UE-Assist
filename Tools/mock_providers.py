@@ -231,6 +231,9 @@ def agent_reply(schema, messages):
         last = " ".join(part.get("text", "") for part in last if isinstance(part, dict))
     if "EARLIER STEPS" in (last or ""):
         step = {"thought": "The level was read.", "action": {"tool": "final_answer", "args": {"answer": "Réponse de l'agent mock après lecture du niveau."}}}
+    elif "[write-probe]" in (last or ""):
+        # Write test: the tool of the test extension, confirmed in the panel by the test.
+        step = {"thought": "Write with the probe.", "action": {"tool": "confirm_probe_write", "args": {}}}
     else:
         step = {"thought": "Read the level first.", "action": {"tool": "get_level_info", "args": {}}}
     return json.dumps(step)

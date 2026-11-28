@@ -15,12 +15,23 @@ namespace
         static uint32 Count = 0;
         return Count;
     }
+
+    UEAssist::FConfirmInPanelScope*& ActiveScope()
+    {
+        static UEAssist::FConfirmInPanelScope* Scope = nullptr;
+        return Scope;
+    }
 }
 
 namespace UEAssist
 {
     bool Confirm(const FText& Title, const FText& Message)
     {
+        if (!ConfirmOverride().IsSet() && ActiveScope())
+        {
+            // Asked in the panel: approved, or pending (not a refusal of the user).
+            return ActiveScope()->Answer(Title, Message);
+        }
         const bool bYes = ConfirmOverride().IsSet() ? ConfirmOverride().GetValue()
             : FMessageDialog::Open(EAppMsgType::YesNo, Message, Title) == EAppReturnType::Yes;
         ConfirmRefusals() += bYes ? 0u : 1u;
@@ -35,5 +46,33 @@ namespace UEAssist
     void SetConfirmOverrideForTests(TOptional<bool> Answer)
     {
         ConfirmOverride() = Answer;
+    }
+
+    FConfirmInPanelScope::FConfirmInPanelScope(TSet<FString> InApproved)
+        : Approved(MoveTemp(InApproved))
+    {
+        check(IsInGameThread());
+        Previous = ActiveScope();
+        ActiveScope() = this;
+    }
+
+    FConfirmInPanelScope::~FConfirmInPanelScope()
+    {
+        ActiveScope() = Previous;
+    }
+
+    bool FConfirmInPanelScope::Answer(const FText& Title, const FText& Message)
+    {
+        FConfirmRequest Request{ Title.ToString(), Message.ToString() };
+        if (Approved.Contains(Request.Key()))
+        {
+            return true;
+        }
+        // Only the first question is kept: the action stops at it, and runs again once the user answered.
+        if (!Pending.IsSet())
+        {
+            Pending = MoveTemp(Request);
+        }
+        return false;
     }
 }

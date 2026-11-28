@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "AI/CapabilityRouter.h"
+#include "Runtime/UEAssistConfirm.h"
 #include "Widgets/SCompoundWidget.h"
 #include "Widgets/Views/SListView.h"
 
@@ -63,6 +64,9 @@ private:
     FReply OnApplyClicked();
     FReply OnRejectClicked();
     FReply OnCancelClicked();
+    // Appliquer / Refuser on the agent's pending request; DÉFAIRE LA TÂCHE on the shown task.
+    FReply OnConfirmAnswered(bool bApprove);
+    FReply OnUndoTaskClicked();
     FReply OnSmokeTestClicked();
     FReply OnClearSandboxClicked();
     FReply OnSandboxLevelClicked();
@@ -137,6 +141,10 @@ private:
     FString ConversationId;
     // Parameter count (billions) per model path, read once.
     mutable TMap<FString, double> ModelBillions;
+
+    // Request the agent waits for (refreshed by the timer) and the shown task's changes that can be undone together.
+    TOptional<UEAssist::FConfirmRequest> PendingConfirm;
+    int32 FocusUndoable = 0;
 
     FString OutputBuffer;
     bool bOutputDirty = false;

@@ -37,11 +37,14 @@ private:
     void OnPreBeginPIE(bool bIsSimulating);
     void OnEndPIE(bool bIsSimulating);
     void NotifyTaskFinished(const struct FUEAssistTaskResult& Result);
+    // An agent step waits for Appliquer / Refuser: the panel may be hidden, a notification links to it.
+    void NotifyConfirmation(const FString& TaskId, const FString& Title);
 
     FUEAssistServices Services;
     FDelegateHandle PreBeginPIEHandle;
     FDelegateHandle EndPIEHandle;
     FDelegateHandle PostEngineInitHandle;
     FDelegateHandle TaskFinishedHandle;
+    FDelegateHandle ConfirmationHandle;
     FString ModelToReloadAfterPIE;
 };

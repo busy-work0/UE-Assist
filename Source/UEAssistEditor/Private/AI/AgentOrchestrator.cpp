@@ -23,6 +23,7 @@
 #include "Runtime/UEAssistOnlineSession.h"
 #include "Runtime/UEAssistProjectMemory.h"
 #include "Runtime/UEAssistRunLogger.h"
+#include "Runtime/UEAssistUndo.h"
 #include "Core/UEAssistTuning.h"
 #include "Extension/UEAssistExtension.h"
 #include "Tools/UEAssistAgentTools.h"
@@ -182,6 +183,7 @@ void FAgentOrchestrator::Shutdown()
     OnTaskStatus.Clear();
     OnTaskFinished.Clear();
     OnQueueChanged.Clear();
+    OnConfirmationRequested.Clear();
     Store.Save();
 }
 
@@ -987,8 +989,6 @@ void FAgentOrchestrator::OnAgentResponse(uint64 RunId, const FUEAssistResponse& 
         return;
     }
 
-    // Refusals counted before the call: a refusal during it is the user's decision, not the model's error.
-    const uint32 RefusalsBefore = UEAssist::GetRefusalCount();
     const int32 Repeat = UEAssist::Agent::FindRepeat(Run.AgentSteps, Step.Tool, Step.Args);
     if (Repeat != INDEX_NONE)
     {
@@ -997,21 +997,90 @@ void FAgentOrchestrator::OnAgentResponse(uint64 RunId, const FUEAssistResponse& 
         Step.bError = true;
         Step.Observation = FString::Printf(TEXT("Same call as step %d, not run again. Its result: %s. Use it, try something else or call final_answer."),
             Repeat + 1, *UEAssist::Agent::Fit(Run.AgentSteps[Repeat].Observation, 600));
+        FinishAgentStep(RunId, MoveTemp(Step), false);
+        return;
     }
-    else
-    {
-        SetStatus(RunId, FString::Printf(TEXT("Agent : %s..."), *Step.Tool));
-        // A successful write is read back by the tools: the verdict ends the observation and stays on the step for the
-        // policies and the reliability statistics. It never changes bError (a mismatch is a write that happened).
-        FUEAssistVerification Check;
-        Step.Observation = Run.AgentTools->Execute(Step.Tool, Step.Args, Step.bError, Check);
-        Step.Verdict = Check.Verdict;
-        FUEAssistRunLogger::Append(FString::Printf(TEXT("%s : agent %s -> %s%s"), *Run.TaskId, *UEAssist::Agent::DescribeCall(Step.Tool, Step.Args, 200), *Step.Observation.Left(200).Replace(TEXT("\n"), TEXT(" ")),
-            Check.Verdict == EUEAssistVerdict::None ? TEXT("") : *FString::Printf(TEXT(" [%s]"), UEAssist::Verify::VerdictName(Check.Verdict))));
-    }
+    Run.ApprovedConfirms.Reset();
+    RunAgentTool(RunId, MoveTemp(Step));
+}
+
+void FAgentOrchestrator::RunAgentTool(uint64 RunId, FUEAssistAgentStep&& Step)
+{
     if (!IsCurrent(RunId))
     {
-        // Cancelled while a confirmation dialog was open.
+        return;
+    }
+    // Refusals counted before the call: a refusal during it is the user's decision, not the model's error (answers
+    // forced by the tests; the panel's answers come through AnswerConfirmation).
+    const uint32 RefusalsBefore = UEAssist::GetRefusalCount();
+    SetStatus(RunId, FString::Printf(TEXT("Agent : %s..."), *Step.Tool));
+    // A successful write is read back by the tools: the verdict ends the observation and stays on the step for the
+    // policies and the reliability statistics. It never changes bError (a mismatch is a write that happened).
+    FUEAssistVerification Check;
+    TOptional<UEAssist::FConfirmRequest> Pending;
+    const FGuid UndoBefore = UEAssist::Undo::TopId();
+    {
+        // Confirmations are asked in the panel: a tool stops at its question before writing anything.
+        const UEAssist::FConfirmInPanelScope InPanel(Run.ApprovedConfirms);
+        Step.Observation = Run.AgentTools->Execute(Step.Tool, Step.Args, Step.bError, Check);
+        Pending = InPanel.GetPending();
+    }
+    RecordChanges(Run.TaskId, UEAssist::Undo::NewSince(UndoBefore));
+    if (!IsCurrent(RunId))
+    {
+        return;
+    }
+    if (Pending.IsSet())
+    {
+        FUEAssistRunLogger::Append(FString::Printf(TEXT("%s : agent %s attend la confirmation de l'utilisateur."), *Run.TaskId, *UEAssist::Agent::DescribeCall(Step.Tool, Step.Args, 200)));
+        Emit(RunId, FString::Printf(TEXT("[CONFIRMATION] %s : réponds dans le panneau (Appliquer / Refuser).\n"), *Pending->Title));
+        SetStatus(RunId, TEXT("En attente de ta confirmation : ") + Pending->Title);
+        Run.PendingStep = MoveTemp(Step);
+        Run.PendingConfirm = Pending;
+        OnConfirmationRequested.Broadcast(Run.TaskId, Pending->Title);
+        return;
+    }
+    Step.Verdict = Check.Verdict;
+    FUEAssistRunLogger::Append(FString::Printf(TEXT("%s : agent %s -> %s%s"), *Run.TaskId, *UEAssist::Agent::DescribeCall(Step.Tool, Step.Args, 200), *Step.Observation.Left(200).Replace(TEXT("\n"), TEXT(" ")),
+        Check.Verdict == EUEAssistVerdict::None ? TEXT("") : *FString::Printf(TEXT(" [%s]"), UEAssist::Verify::VerdictName(Check.Verdict))));
+    FinishAgentStep(RunId, MoveTemp(Step), UEAssist::GetRefusalCount() != RefusalsBefore);
+}
+
+TOptional<UEAssist::FConfirmRequest> FAgentOrchestrator::GetPendingConfirmation() const
+{
+    return bRunning ? Run.PendingConfirm : TOptional<UEAssist::FConfirmRequest>();
+}
+
+void FAgentOrchestrator::AnswerConfirmation(bool bApprove)
+{
+    if (!bRunning || !Run.PendingStep.IsSet() || !Run.PendingConfirm.IsSet())
+    {
+        return;
+    }
+    FUEAssistAgentStep Step = MoveTemp(Run.PendingStep.GetValue());
+    const UEAssist::FConfirmRequest Asked = Run.PendingConfirm.GetValue();
+    Run.PendingStep.Reset();
+    Run.PendingConfirm.Reset();
+    FUEAssistRunLogger::Append(FString::Printf(TEXT("%s : confirmation %s : %s"), *Run.TaskId, bApprove ? TEXT("acceptée") : TEXT("refusée"), *Asked.Title));
+    if (!bApprove)
+    {
+        // The same observation as a refused dialog: the model is told, the refusal does not count against it.
+        Step.bError = true;
+        Step.Observation = TEXT("Refused by the user.");
+        Step.Verdict = EUEAssistVerdict::None;
+        FinishAgentStep(Run.Id, MoveTemp(Step), true);
+        return;
+    }
+    // Approval of this exact request: the tool runs again, validates again and finds it approved. If the level changed
+    // meanwhile, its request text changes too and the user is asked again.
+    Run.ApprovedConfirms.Add(Asked.Key());
+    RunAgentTool(Run.Id, MoveTemp(Step));
+}
+
+void FAgentOrchestrator::FinishAgentStep(uint64 RunId, FUEAssistAgentStep&& Step, bool bDeclinedByUser)
+{
+    if (!IsCurrent(RunId))
+    {
         return;
     }
     if (!Run.AgentProfile.Path.IsEmpty())
@@ -1020,7 +1089,7 @@ void FAgentOrchestrator::OnAgentResponse(uint64 RunId, const FUEAssistResponse& 
         // written (Play In Editor, no level, level outside the allowed roots): those say nothing about the model.
         const FUEAssistAgentToolSpec* Spec = Run.AgentTools->Find(Step.Tool);
         FString Why;
-        const bool bDeclined = !Step.bRepeat && (UEAssist::GetRefusalCount() != RefusalsBefore
+        const bool bDeclined = !Step.bRepeat && (bDeclinedByUser
             || (Step.bError && Spec && Spec->bWrites && Tools.IsValid() && !Tools->CheckLevelWriteAccess(Why))
             || (Step.bError && Run.AgentTools->IsForbiddenByRules(Step.Tool)));
         // A read-back decides when one ran (Verified passes, Mismatch fails); otherwise the call's own result does.
@@ -1579,7 +1648,9 @@ FUEAssistToolResult FAgentOrchestrator::ExecuteProposal(const FString& TaskId, c
         {
             return Result;
         }
+        const FGuid UndoBefore = UEAssist::Undo::TopId();
         Result = Tools->ApplyPlan(*Proposal.Plan);
+        RecordChanges(TaskId, UEAssist::Undo::NewSince(UndoBefore));
         if (Result.bCancelled)
         {
             return Result;
@@ -1608,7 +1679,9 @@ FUEAssistToolResult FAgentOrchestrator::ExecuteProposal(const FString& TaskId, c
         const int32 Attempt = Record ? ++Record->Attempts : 1;
         Store.Save();
         OnTaskStatus.Broadcast(TaskId, FString::Printf(TEXT("Exécution du script (tentative %d)..."), Attempt));
+        const FGuid UndoBefore = UEAssist::Undo::TopId();
         const FUEAssistPythonResult Python = UEAssist::Python::Run(Proposal.Script, FString::Printf(TEXT("UE Assist : script %s"), *TaskId));
+        RecordChanges(TaskId, UEAssist::Undo::NewSince(UndoBefore));
         if (Python.bSuccess)
         {
             Result.bSuccess = true;
@@ -1936,6 +2009,17 @@ void FAgentOrchestrator::Cancel(const FString& Reason)
     FUEAssistRunLogger::Append(TEXT("Annulation : ") + CancelReason);
 
     const uint64 RunId = Run.Id;
+    if (Run.PendingStep.IsSet())
+    {
+        // Waiting for the user's confirmation: nothing is in flight, the task ends now (its earlier changes stay
+        // undoable with DÉFAIRE LA TÂCHE).
+        Run.PendingStep.Reset();
+        Run.PendingConfirm.Reset();
+        FUEAssistTaskResult Result;
+        Result.Response.bCancelled = true;
+        FinishRun(RunId, MoveTemp(Result), EUEAssistTaskStatus::Cancelled);
+        return;
+    }
     Providers->CancelAll();
     if (OnlineMedia.IsValid()) { OnlineMedia->Cancel(); }
     if (LocalImage.IsValid()) { LocalImage->Cancel(); }
@@ -1997,6 +2081,41 @@ FUEAssistToolResult FAgentOrchestrator::RestoreFiles(const FString& TaskId)
         Store.Save();
     }
     FUEAssistRunLogger::Append(FString::Printf(TEXT("%s : restauration : %s"), *TaskId, *Message));
+    OnQueueChanged.Broadcast();
+    return Result;
+}
+
+void FAgentOrchestrator::RecordChanges(const FString& TaskId, const TArray<FGuid>& Transactions)
+{
+    if (!Transactions.IsEmpty())
+    {
+        TaskChanges.FindOrAdd(TaskId).Append(Transactions);
+    }
+}
+
+int32 FAgentOrchestrator::CountUndoableChanges(const FString& TaskId) const
+{
+    // A running task is still changing the level: it is undone once it ended (or was cancelled).
+    const TArray<FGuid>* Changes = TaskChanges.Find(TaskId);
+    return Changes && !(bRunning && Run.TaskId == TaskId) ? UEAssist::Undo::Inspect(*Changes).Applied : 0;
+}
+
+FUEAssistToolResult FAgentOrchestrator::UndoTask(const FString& TaskId)
+{
+    FUEAssistToolResult Result;
+    const TArray<FGuid>* Changes = TaskChanges.Find(TaskId);
+    if (bRunning && Run.TaskId == TaskId)
+    {
+        Result.Message = TEXT("La tâche est en cours : arrête-la d'abord (ANNULER), puis défais-la.");
+        return Result;
+    }
+    if (!Changes)
+    {
+        Result.Message = TEXT("Aucune modification du niveau enregistrée pour cette tâche dans cette session de l'éditeur.");
+        return Result;
+    }
+    Result.bSuccess = UEAssist::Undo::UndoAll(*Changes, Result.Message) > 0;
+    FUEAssistRunLogger::Append(FString::Printf(TEXT("%s : défaire la tâche : %s"), *TaskId, *Result.Message));
     OnQueueChanged.Broadcast();
     return Result;
 }

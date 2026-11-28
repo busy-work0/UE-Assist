@@ -11,8 +11,11 @@
 #include "Core/UEAssistDiagnostics.h"
 #include "Core/UEAssistDiff.h"
 #include "Core/UEAssistJson.h"
+#include "Extension/UEAssistExtension.h"
+#include "Features/IModularFeatures.h"
 #include "UEAssistEditorModule.h"
 #include "UEAssistSettings.h"
+#include "UObject/Package.h"
 #include "Framework/Application/SlateApplication.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformMisc.h"
@@ -866,9 +869,46 @@ bool FUEAssistLiveCodingTest::RunTest(const FString& Parameters)
 
 namespace
 {
+    // Write tool of the panel-confirmation steps: changes a private object inside the tool's undo transaction.
+    class FMockWriteProbe final : public IUEAssistExtension
+    {
+    public:
+        FMockWriteProbe()
+        {
+            Target = NewObject<UUEAssistSettings>(CreatePackage(TEXT("/Temp/UEAssistMockProbe")), NAME_None, RF_Transactional);
+            Target->AddToRoot();
+            Target->AgentMaxSteps = 1;
+        }
+        virtual ~FMockWriteProbe() override
+        {
+            Target->RemoveFromRoot();
+        }
+        virtual FString GetExtensionName() const override { return TEXT("mock-probe"); }
+        virtual TArray<FUEAssistExtensionTool> GetAgentTools() const override
+        {
+            FUEAssistExtensionTool Write;
+            Write.Spec.Name = TEXT("confirm_probe_write");
+            Write.Spec.Description = TEXT("Writes the test value.");
+            Write.Spec.bWrites = true;
+            UUEAssistSettings* Object = Target;
+            Write.Execute = [Object](const TSharedPtr<FJsonObject>&, bool& bOutError)
+            {
+                Object->Modify();
+                Object->AgentMaxSteps = 42;
+                bOutError = false;
+                return FString(TEXT("written"));
+            };
+            return { Write };
+        }
+        UUEAssistSettings* Target = nullptr;
+    };
+
     struct FMockState
     {
         FSettingsGuard Guard;
+        // Panel-confirmation steps: the registered write tool and whether the agent asked.
+        TSharedPtr<FMockWriteProbe> Probe;
+        bool bAsked = false;
         TSharedPtr<FUEAssistResourceGovernor> Governor;
         TSharedPtr<FLocalLlamaServer> Server;
         TSharedPtr<FOnlineMediaJobProvider> OnlineMedia;
@@ -961,6 +1001,8 @@ bool FUEAssistMockProvidersTest::RunTest(const FString& Parameters)
         // Chat: steps with the same conversation send the earlier exchanges back.
         const TCHAR* Conversation = TEXT("");
         bool bAttachImage = false;
+        // Agent write confirmed in the panel by the test: 1 Appliquer, 2 Refuser (0: answers forced as usual).
+        int32 PanelAnswer = 0;
     };
     static const FStep Steps[] = {
         { TEXT("Anthropic texte"), EUEAssistEngine::Online, EUEAssistWorkType::TextCode, EUEAssistOnlineLLM::Anthropic, EUEAssistTaskStatus::Done, TEXT("mock Anthropic") },
@@ -969,6 +1011,8 @@ bool FUEAssistMockProvidersTest::RunTest(const FString& Parameters)
         { TEXT("OpenAI image jointe"), EUEAssistEngine::Online, EUEAssistWorkType::TextCode, EUEAssistOnlineLLM::OpenAICompatible, EUEAssistTaskStatus::Done, TEXT("mock OpenAI. image reçue"), TEXT(""), true },
         { TEXT("Anthropic agent (outil puis réponse)"), EUEAssistEngine::Online, EUEAssistWorkType::Agent, EUEAssistOnlineLLM::Anthropic, EUEAssistTaskStatus::Done, TEXT("agent mock") },
         { TEXT("OpenAI agent (outil puis réponse)"), EUEAssistEngine::Online, EUEAssistWorkType::Agent, EUEAssistOnlineLLM::OpenAICompatible, EUEAssistTaskStatus::Done, TEXT("agent mock") },
+        { TEXT("Agent, écriture acceptée dans le panneau [write-probe]"), EUEAssistEngine::Online, EUEAssistWorkType::Agent, EUEAssistOnlineLLM::Anthropic, EUEAssistTaskStatus::Done, TEXT("agent mock"), TEXT(""), false, 1 },
+        { TEXT("Agent, écriture refusée dans le panneau [write-probe]"), EUEAssistEngine::Online, EUEAssistWorkType::Agent, EUEAssistOnlineLLM::Anthropic, EUEAssistTaskStatus::Done, TEXT("agent mock"), TEXT(""), false, 2 },
         { TEXT("Anthropic plan structuré"), EUEAssistEngine::Online, EUEAssistWorkType::UnrealActions, EUEAssistOnlineLLM::Anthropic, EUEAssistTaskStatus::AwaitingApproval, TEXT("create_floor") },
         { TEXT("OpenAI texte"), EUEAssistEngine::Online, EUEAssistWorkType::TextCode, EUEAssistOnlineLLM::OpenAICompatible, EUEAssistTaskStatus::Done, TEXT("mock OpenAI") },
         { TEXT("OpenAI plan structuré"), EUEAssistEngine::Online, EUEAssistWorkType::UnrealActions, EUEAssistOnlineLLM::OpenAICompatible, EUEAssistTaskStatus::AwaitingApproval, TEXT("setup_lighting") },
@@ -983,6 +1027,11 @@ bool FUEAssistMockProvidersTest::RunTest(const FString& Parameters)
             for (const FString& Line : State->Report)
             {
                 AddInfo(Line);
+            }
+            if (State->Probe.IsValid())
+            {
+                IModularFeatures::Get().UnregisterModularFeature(IUEAssistExtension::GetModularFeatureName(), State->Probe.Get());
+                State->Probe.Reset();
             }
             State->Orchestrator->Shutdown();
             State->Guard.Restore();
@@ -1020,11 +1069,25 @@ bool FUEAssistMockProvidersTest::RunTest(const FString& Parameters)
                 FFileHelper::SaveArrayToFile(TArrayView<const uint8>(Png, UE_ARRAY_COUNT(Png)), *ImagePath);
                 Spec.Attachments.Add(ImagePath);
             }
+            if (Step.PanelAnswer != 0)
+            {
+                // No forced answer: the write stops at its question in the panel, and the test answers like the user.
+                State->Probe = MakeShared<FMockWriteProbe>();
+                IModularFeatures::Get().RegisterModularFeature(IUEAssistExtension::GetModularFeatureName(), State->Probe.Get());
+                State->bAsked = false;
+                UEAssist::SetConfirmOverrideForTests(TOptional<bool>());
+            }
             State->CurrentTask = State->Orchestrator->Submit(Spec);
             State->StepStart = FPlatformTime::Seconds();
             return false;
         }
 
+        if (Step.PanelAnswer != 0 && State->Orchestrator->GetPendingConfirmation().IsSet())
+        {
+            State->bAsked = true;
+            State->Orchestrator->AnswerConfirmation(Step.PanelAnswer == 1);
+            return false;
+        }
         const FUEAssistTaskRecord* Record = State->Orchestrator->GetStore().Find(State->CurrentTask);
         const EUEAssistTaskStatus Status = Record ? Record->Status : EUEAssistTaskStatus::Failed;
         const bool bSettled = Status != EUEAssistTaskStatus::Queued && Status != EUEAssistTaskStatus::Running;
@@ -1043,6 +1106,21 @@ bool FUEAssistMockProvidersTest::RunTest(const FString& Parameters)
         if (Status == EUEAssistTaskStatus::AwaitingApproval)
         {
             State->Orchestrator->RejectProposal(State->CurrentTask);
+        }
+        if (Step.PanelAnswer != 0 && State->Probe.IsValid())
+        {
+            const bool bApproved = Step.PanelAnswer == 1;
+            TestTrue(FString::Printf(TEXT("%s : question posée dans le panneau"), Step.Name), State->bAsked);
+            TestEqual(FString::Printf(TEXT("%s : valeur écrite seulement si acceptée"), Step.Name), State->Probe->Target->AgentMaxSteps, bApproved ? 42 : 1);
+            TestEqual(FString::Printf(TEXT("%s : modifications à défaire"), Step.Name), State->Orchestrator->CountUndoableChanges(State->CurrentTask), bApproved ? 1 : 0);
+            if (bApproved)
+            {
+                const FUEAssistToolResult Undo = State->Orchestrator->UndoTask(State->CurrentTask);
+                TestTrue(FString::Printf(TEXT("%s : tâche défaite (%s)"), Step.Name, *Undo.Message), Undo.bSuccess && State->Probe->Target->AgentMaxSteps == 1);
+            }
+            IModularFeatures::Get().UnregisterModularFeature(IUEAssistExtension::GetModularFeatureName(), State->Probe.Get());
+            State->Probe.Reset();
+            UEAssist::SetConfirmOverrideForTests(true);
         }
         State->CurrentTask.Reset();
         ++State->Step;

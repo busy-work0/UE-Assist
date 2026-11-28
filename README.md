@@ -96,6 +96,8 @@ Pour utiliser le plugin dans plusieurs projets sans le recopier, le placer dans 
 
 En `Agent (outils)`, la demande devient un objectif : le modèle choisit un outil, voit le résultat, puis continue jusqu'à la réponse finale (15 étapes max, réglage *Agent*). Le déroulé s'affiche dans la sortie : `[n] réflexion -> appel <- résultat`.
 
+Chaque écriture de l'agent est demandée **dans le panneau**, sans fenêtre bloquante : un encadré montre exactement ce qui va changer, avec `Appliquer` et `Refuser`. L'éditeur reste utilisable pendant que l'agent attend (une notification le signale si le panneau est caché) ; si le niveau change entre-temps, la question est reposée avec le nouveau texte. Après la tâche, ou après `ANNULER`, **`DÉFAIRE LA TÂCHE`** défait en une fois toutes ses modifications du niveau, tant que ce sont les plus récentes : sinon rien n'est touché et le panneau dit pourquoi. Ctrl+Y les refait. Le même bouton sert pour un plan ou un script appliqué, et l'Historique a une action `Défaire`, pendant la session de l'éditeur en cours.
+
 | Outils | Effet | Contrôle |
 |---|---|---|
 | `get_level_info`, `list_actors`, `get_actor`, `list_assets`, `list_files`, `read_file` | lire le niveau, les acteurs (propriétés et composants avec leurs valeurs), les assets, les fichiers du projet | lecture seule ; pas de `Saved`, `Intermediate`, `Binaries`, ni de chemin hors du projet |
@@ -230,7 +232,7 @@ Piste expérimentale : le « cerveau » dans un service Python externe, Unreal n
 
 - Fournisseurs en ligne, Meshy et Seedance testés uniquement contre le serveur simulé : formats d'API à confirmer avec une vraie clé.
 - Pas de PDF en local (exporter en texte) ; pas de vidéo ni de 3D en local.
-- Agent : il n'écrit que dans les niveaux placés sous les racines autorisées (à élargir dans les règles du projet pour tes vrais niveaux) ; chaque écriture est une transaction séparée (Ctrl+Z annule une étape à la fois) ; avec un gros modèle local partiellement en RAM, une étape peut prendre plusieurs minutes.
+- Agent : il n'écrit que dans les niveaux placés sous les racines autorisées (à élargir dans les règles du projet pour tes vrais niveaux) ; chaque écriture est une transaction séparée (Ctrl+Z annule une étape, `DÉFAIRE LA TÂCHE` toute la tâche, jusqu'à la fermeture de l'éditeur) ; avec un gros modèle local partiellement en RAM, une étape peut prendre plusieurs minutes.
 - Image locale : un processus par image, le modèle image est rechargé à chaque génération.
 - L'estimation de VRAM de l'assistant utilise `nvidia-smi` : sur une carte AMD ou Intel elle annonce le CPU, alors qu'au chargement le build Vulkan voit la carte. Le build Vulkan n'a été essayé que sur une carte NVIDIA.
 - Le coût des lectures de cache est estimé à 10 % du prix d'entrée, quel que soit le modèle.
@@ -264,7 +266,7 @@ Un outil d'écriture d'extension peut fournir `Verify` (relecture après écritu
 UE Assist restera gratuit et open source. Prévu pour la version publique :
 - **0.8** (faite) : API d'extension, profils de modèles avec étalonnage, import d'un dossier de modèles qui range chaque modèle avec ses composants, rubrique « À propos » avec détection du module Pro.
 - **0.9** (faite) : agent qui s'adapte à chaque modèle (choix des outils selon la demande, vérification après chaque écriture, apprentissage de la fiabilité), décodage spéculatif avec un modèle brouillon trouvé automatiquement.
-- **1.0** : interface revue (confirmations dans le chat, annulation de toute une tâche), version stable.
+- **1.0** (en cours) : interface revue (confirmations de l'agent dans le panneau et « Défaire la tâche » : faits), puis version stable après les tests réels.
 
 Une **version Pro**, payante, est envisagée pour plus tard : un module séparé qui se branche sur l'API d'extension, avec un moteur d'agent renforcé et des outils pour les studios (graphes Blueprint, matériaux, animation et Sequencer, équipe d'agents, connaissance de tout le projet, connecteurs de studio, support prioritaire). Rien de ce qui est gratuit aujourd'hui ne deviendra payant. Les retours sur la version publique (Issues, Discussions) guident les deux.
 
@@ -377,6 +379,8 @@ To use the plugin in several projects without copying it, put it in `Engine/Plug
 ### Agent mode
 
 In `Agent (outils)`, the request becomes a goal: the model picks a tool, sees the result, and goes on until its final answer (15 steps max, *Agent* setting). The run is shown in the output: `[n] thought -> call <- result`.
+
+Every agent write is asked **in the panel**, with no blocking dialog: a box shows exactly what will change, with `Appliquer` (apply) and `Refuser` (refuse). The editor stays usable while the agent waits (a notification says so when the panel is hidden); if the level changes meanwhile, the question is asked again with the new text. After the task, or after `ANNULER`, **`DÉFAIRE LA TÂCHE`** (undo the task) undoes all its level changes at once, as long as they are the most recent ones: otherwise nothing is touched and the panel says why. Ctrl+Y redoes them. The same button works for an applied plan or script, and the history has a `Défaire` (undo) action, during the current editor session.
 
 | Tools | Effect | Control |
 |---|---|---|
@@ -512,7 +516,7 @@ Experimental: the "brain" lives in an external Python service; Unreal only runs 
 
 - Online providers, Meshy and Seedance are tested against the mock server only: API formats still to be confirmed with a real key.
 - No PDF locally (export to text); no local video or 3D.
-- Agent: it only writes in levels under the allowed roots (widen them in the project rules for your real levels); each write is its own transaction (Ctrl+Z undoes one step at a time); with a large local model partly in RAM, one step can take several minutes.
+- Agent: it only writes in levels under the allowed roots (widen them in the project rules for your real levels); each write is its own transaction (Ctrl+Z undoes one step, `DÉFAIRE LA TÂCHE` the whole task, until the editor is closed); with a large local model partly in RAM, one step can take several minutes.
 - Local images: one process per image, the image model is reloaded for each generation.
 - The setup assistant's VRAM estimate uses `nvidia-smi`: on an AMD or Intel card it reports CPU, while at load time the Vulkan build does see the card. The Vulkan build has only been tried on an NVIDIA card.
 - Cache read cost is estimated at 10 % of the input price, whatever the model.
@@ -546,7 +550,7 @@ An extension write tool may provide `Verify` (a read-back after the write, using
 UE Assist will stay free and open source. Planned for the public version:
 - **0.8** (done): extension API, model profiles with calibration, import of a folder of models that groups each model with its components, "About" box with Pro module detection.
 - **0.9** (done): an agent that adapts to each model (tool selection per request, read-back after every write, reliability learning), speculative decoding with a draft model found automatically.
-- **1.0**: reworked interface (confirmations in the chat, undo of a whole task), stable version.
+- **1.0** (in progress): reworked interface (agent confirmations in the panel and "undo the task": done), then a stable version after real-world tests.
 
 A paid **Pro version** is considered for later: a separate module plugged into the extension API, with a stronger agent engine and tools for studios (Blueprint graphs, materials, animation and Sequencer, agent teams, whole-project knowledge, studio connectors, priority support). Nothing that is free today will become paid. Feedback on the public version (Issues, Discussions) guides both.
 

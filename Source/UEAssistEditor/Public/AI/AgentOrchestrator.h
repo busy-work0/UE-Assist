@@ -6,6 +6,7 @@
 #include "AI/UEAssistProposal.h"
 #include "Containers/Ticker.h"
 #include "Core/UEAssistModelProfile.h"
+#include "Runtime/UEAssistConfirm.h"
 #include "Runtime/UEAssistTaskStore.h"
 #include "Tools/UEAssistToolRegistry.h"
 
@@ -68,6 +69,15 @@ public:
     FString Relaunch(const FString& TaskId, TOptional<EUEAssistEngine> Engine = TOptional<EUEAssistEngine>());
     TSharedPtr<FUEAssistProposal> GetProposal(const FString& TaskId);
 
+    // Agent step stopped at its confirmation, waiting for Appliquer / Refuser in the panel (the editor stays usable).
+    TOptional<UEAssist::FConfirmRequest> GetPendingConfirmation() const;
+    void AnswerConfirmation(bool bApprove);
+
+    // DÉFAIRE LA TÂCHE: the level changes a task made in this editor session (agent steps, applied plan or script),
+    // undone in one go while they are the most recent ones.
+    int32 CountUndoableChanges(const FString& TaskId) const;
+    FUEAssistToolResult UndoTask(const FString& TaskId);
+
     // After an editor restart: reads the result of builds made while the editor was closed, then restarts the queue.
     void ResumeAfterRestart();
 
@@ -88,6 +98,8 @@ public:
     FOnUEAssistTaskText OnTaskStatus;
     FOnUEAssistTaskFinished OnTaskFinished;
     FOnUEAssistQueueChanged OnQueueChanged;
+    // TaskId, title of the request: an agent step waits for the user (the module shows a notification).
+    FOnUEAssistTaskText OnConfirmationRequested;
 
     // Automation tests: injects a proposal (e.g. a broken script) and controls what happens around external builds.
     FString SubmitProposalForTests(const FUEAssistTaskSpec& Spec, const FUEAssistProposal& Proposal);
@@ -162,6 +174,11 @@ private:
         FUEAssistModelProfile AgentProfile;
         FUEAssistEvidence AgentFormatEvidence;
         FUEAssistEvidence AgentToolEvidence;
+        // Agent step stopped at its confirmation, the request shown in the panel, and the requests approved for the
+        // current step (its tool runs again and finds its exact request approved).
+        TOptional<FUEAssistAgentStep> PendingStep;
+        TOptional<UEAssist::FConfirmRequest> PendingConfirm;
+        TSet<FString> ApprovedConfirms;
     };
 
     FUEAssistRequest MakeRequest(const FString& Prompt, ERole Role) const;
@@ -182,6 +199,11 @@ private:
     void RunMedia(uint64 RunId);
     void RunAgentStep(uint64 RunId);
     void OnAgentResponse(uint64 RunId, const FUEAssistResponse& Response);
+    // Runs the step's tool; stops at a confirmation (asked in the panel) or ends the step.
+    void RunAgentTool(uint64 RunId, FUEAssistAgentStep&& Step);
+    // Reliability evidence, transcript line, then the next step. bDeclinedByUser: refused in the panel.
+    void FinishAgentStep(uint64 RunId, FUEAssistAgentStep&& Step, bool bDeclinedByUser);
+    void RecordChanges(const FString& TaskId, const TArray<FGuid>& Transactions);
 
     // Proposal pipeline: generate -> parse/validate (bounded retries) -> optional review -> present.
     void Generate(uint64 RunId);
@@ -221,6 +243,8 @@ private:
     FRunState Run;
     TMap<FString, FTaskCallbacks> Callbacks;
     TMap<FString, TSharedPtr<FUEAssistProposal>> Proposals;
+    // Undo transactions created by each task in this editor session (they do not survive a restart).
+    TMap<FString, TArray<FGuid>> TaskChanges;
     FString CancelReason;
     FTSTicker::FDelegateHandle CancelWatchdog;
     FTSTicker::FDelegateHandle PumpTicker;

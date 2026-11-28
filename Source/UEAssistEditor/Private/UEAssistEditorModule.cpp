@@ -46,6 +46,7 @@ void FUEAssistEditorModule::StartupModule()
     FUEAssistRunLogger::Append(TEXT("UE Assist plugin startup."));
     FUEAssistCapabilityStats::Get().Load();
     TaskFinishedHandle = Services.Orchestrator->OnTaskFinished.AddRaw(this, &FUEAssistEditorModule::NotifyTaskFinished);
+    ConfirmationHandle = Services.Orchestrator->OnConfirmationRequested.AddRaw(this, &FUEAssistEditorModule::NotifyConfirmation);
     PostEngineInitHandle = FCoreDelegates::GetOnPostEngineInit().AddRaw(this, &FUEAssistEditorModule::OnPostEngineInit);
 
     FGlobalTabmanager::Get()->RegisterNomadTabSpawner(
@@ -97,6 +98,22 @@ void FUEAssistEditorModule::NotifyTaskFinished(const FUEAssistTaskResult& Result
     }
 }
 
+void FUEAssistEditorModule::NotifyConfirmation(const FString& TaskId, const FString& Title)
+{
+    if (!FSlateApplication::IsInitialized() || FApp::IsUnattended() || GIsAutomationTesting)
+    {
+        return;
+    }
+    FNotificationInfo Info(FText::FromString(FString::Printf(TEXT("UE Assist (%s) attend ta confirmation : %s"), *TaskId, *Title)));
+    Info.ExpireDuration = 8.0f;
+    Info.Hyperlink = FSimpleDelegate::CreateLambda([]() { FGlobalTabmanager::Get()->TryInvokeTab(UEAssistTabName); });
+    Info.HyperlinkText = LOCTEXT("OpenPanel", "Ouvrir le panneau");
+    if (const TSharedPtr<SNotificationItem> Item = FSlateNotificationManager::Get().AddNotification(Info))
+    {
+        Item->SetCompletionState(SNotificationItem::CS_Pending);
+    }
+}
+
 void FUEAssistEditorModule::ShutdownModule()
 {
     FCoreDelegates::GetOnPostEngineInit().Remove(PostEngineInitHandle);
@@ -104,6 +121,7 @@ void FUEAssistEditorModule::ShutdownModule()
     if (Services.Orchestrator.IsValid())
     {
         Services.Orchestrator->OnTaskFinished.Remove(TaskFinishedHandle);
+        Services.Orchestrator->OnConfirmationRequested.Remove(ConfirmationHandle);
     }
     FEditorDelegates::PreBeginPIE.Remove(PreBeginPIEHandle);
     FEditorDelegates::EndPIE.Remove(EndPIEHandle);
