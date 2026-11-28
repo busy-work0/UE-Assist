@@ -48,8 +48,9 @@ namespace UEAssist
         ConfirmOverride() = Answer;
     }
 
-    FConfirmInPanelScope::FConfirmInPanelScope(TSet<FString> InApproved)
+    FConfirmInPanelScope::FConfirmInPanelScope(TSet<FString> InApproved, FString InLevel)
         : Approved(MoveTemp(InApproved))
+        , Level(MoveTemp(InLevel))
     {
         check(IsInGameThread());
         Previous = ActiveScope();
@@ -63,7 +64,8 @@ namespace UEAssist
 
     bool FConfirmInPanelScope::Answer(const FText& Title, const FText& Message)
     {
-        FConfirmRequest Request{ Title.ToString(), Message.ToString() };
+        bAsked = true;
+        FConfirmRequest Request{ Title.ToString(), Message.ToString(), Level };
         if (Approved.Contains(Request.Key()))
         {
             return true;

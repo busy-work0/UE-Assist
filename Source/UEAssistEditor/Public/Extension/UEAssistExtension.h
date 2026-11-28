@@ -57,6 +57,9 @@ public:
 struct FUEAssistExtensionTool
 {
     FUEAssistAgentToolSpec Spec;
+    // Write tools: called once UE Assist has confirmed the call and opened its undo transaction. Execute must not ask
+    // for a confirmation itself (UEAssist::Confirm): during an agent step the question goes to the panel and the call
+    // runs again after the answer, repeating whatever it did before asking.
     TFunction<FString(const TSharedPtr<FJsonObject>& Args, bool& bOutError)> Execute;
     // Optional, write tools: reads the state back after a successful Execute (game thread, read-only, after the undo
     // transaction) and returns Verified or Mismatch with its line, built with UEAssist::Verify. Without it the write

@@ -20,9 +20,12 @@ namespace UEAssist
     {
         FString Title;
         FString Message;
+        // Level the action would write into (shown with the question).
+        FString Level;
 
-        // An approval is valid for this exact text only: if what the action would do changes, it asks again.
-        FString Key() const { return Title + TEXT("\n") + Message; }
+        // An approval is valid for this exact text in this level only: if what the action would do changes, or another
+        // level is open, it asks again.
+        FString Key() const { return Level + TEXT("\n") + Title + TEXT("\n") + Message; }
     };
 
     /**
@@ -34,17 +37,21 @@ namespace UEAssist
     class UEASSISTEDITOR_API FConfirmInPanelScope : public FNoncopyable
     {
     public:
-        explicit FConfirmInPanelScope(TSet<FString> InApproved);
+        FConfirmInPanelScope(TSet<FString> InApproved, FString InLevel);
         ~FConfirmInPanelScope();
 
         const TOptional<FConfirmRequest>& GetPending() const { return Pending; }
+        // Whether the action reached a confirmation at all (approved or not).
+        bool WasAsked() const { return bAsked; }
 
         // Answer of Confirm while this scope is the active one.
         bool Answer(const FText& Title, const FText& Message);
 
     private:
         TSet<FString> Approved;
+        FString Level;
         TOptional<FConfirmRequest> Pending;
+        bool bAsked = false;
         FConfirmInPanelScope* Previous = nullptr;
     };
 }

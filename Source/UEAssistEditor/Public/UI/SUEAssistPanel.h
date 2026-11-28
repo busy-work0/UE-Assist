@@ -44,6 +44,7 @@ public:
 private:
     TSharedRef<SWidget> MakeCombo(TArray<FUEAssistPanelOptionPtr>* Options, FUEAssistPanelOptionPtr* Selected, TFunction<void()> OnChanged, TSharedPtr<SComboBox<FUEAssistPanelOptionPtr>>* OutCombo = nullptr);
     TSharedRef<SWidget> MakeButton(const FText& Label, const FText& ToolTip, FOnClicked OnClicked, TAttribute<bool> IsEnabled = true);
+    TSharedRef<SWidget> BuildConfirmBox();
     TSharedRef<SWidget> BuildTaskView();
     TSharedRef<SWidget> BuildHistoryView();
     TSharedRef<ITableRow> MakeHistoryRow(FUEAssistHistoryRowPtr Item, const TSharedRef<STableViewBase>& Owner);
@@ -144,6 +145,8 @@ private:
 
     // Request the agent waits for (refreshed by the timer) and the shown task's changes that can be undone together.
     TOptional<UEAssist::FConfirmRequest> PendingConfirm;
+    FString PendingShownKey;
+    double PendingShownAt = 0.0;
     int32 FocusUndoable = 0;
 
     FString OutputBuffer;

@@ -7,6 +7,8 @@
 #include "Core/UEAssistDiagnostics.h"
 #include "Core/UEAssistJson.h"
 #include "Editor.h"
+#include "Engine/Level.h"
+#include "Engine/World.h"
 #include "UEAssistSettings.h"
 #include "FileHelpers.h"
 #include "HAL/PlatformProcess.h"
@@ -1004,7 +1006,7 @@ void FAgentOrchestrator::OnAgentResponse(uint64 RunId, const FUEAssistResponse& 
     RunAgentTool(RunId, MoveTemp(Step));
 }
 
-void FAgentOrchestrator::RunAgentTool(uint64 RunId, FUEAssistAgentStep&& Step)
+void FAgentOrchestrator::RunAgentTool(uint64 RunId, FUEAssistAgentStep&& Step, bool bAfterApproval)
 {
     if (!IsCurrent(RunId))
     {
@@ -1018,14 +1020,19 @@ void FAgentOrchestrator::RunAgentTool(uint64 RunId, FUEAssistAgentStep&& Step)
     // policies and the reliability statistics. It never changes bError (a mismatch is a write that happened).
     FUEAssistVerification Check;
     TOptional<UEAssist::FConfirmRequest> Pending;
-    const FGuid UndoBefore = UEAssist::Undo::TopId();
+    bool bAsked = false;
+    TArray<FGuid> Changes;
     {
-        // Confirmations are asked in the panel: a tool stops at its question before writing anything.
-        const UEAssist::FConfirmInPanelScope InPanel(Run.ApprovedConfirms);
+        // Confirmations are asked in the panel: a tool stops at its question before writing anything. An approval is
+        // tied to the level it was given in.
+        UEAssist::Undo::FRecorder Recorder;
+        UEAssist::FConfirmInPanelScope InPanel(Run.ApprovedConfirms, CurrentLevelName());
         Step.Observation = Run.AgentTools->Execute(Step.Tool, Step.Args, Step.bError, Check);
         Pending = InPanel.GetPending();
+        bAsked = InPanel.WasAsked();
+        Changes = Recorder.Finish();
     }
-    RecordChanges(Run.TaskId, UEAssist::Undo::NewSince(UndoBefore));
+    RecordChanges(Run.TaskId, Changes);
     if (!IsCurrent(RunId))
     {
         return;
@@ -1043,7 +1050,17 @@ void FAgentOrchestrator::RunAgentTool(uint64 RunId, FUEAssistAgentStep&& Step)
     Step.Verdict = Check.Verdict;
     FUEAssistRunLogger::Append(FString::Printf(TEXT("%s : agent %s -> %s%s"), *Run.TaskId, *UEAssist::Agent::DescribeCall(Step.Tool, Step.Args, 200), *Step.Observation.Left(200).Replace(TEXT("\n"), TEXT(" ")),
         Check.Verdict == EUEAssistVerdict::None ? TEXT("") : *FString::Printf(TEXT(" [%s]"), UEAssist::Verify::VerdictName(Check.Verdict))));
-    FinishAgentStep(RunId, MoveTemp(Step), UEAssist::GetRefusalCount() != RefusalsBefore);
+    // After an approval, a failure before the tool even reached its question comes from what the user changed while it
+    // waited (actor deleted, level closed): it says nothing about the model.
+    const bool bChangedMeanwhile = bAfterApproval && Step.bError && !bAsked;
+    FinishAgentStep(RunId, MoveTemp(Step), UEAssist::GetRefusalCount() != RefusalsBefore || bChangedMeanwhile);
+}
+
+FString FAgentOrchestrator::CurrentLevelName()
+{
+    const UWorld* World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
+    const ULevel* Level = World ? World->GetCurrentLevel() : nullptr;
+    return Level ? Level->GetOutermost()->GetName() : FString();
 }
 
 TOptional<UEAssist::FConfirmRequest> FAgentOrchestrator::GetPendingConfirmation() const
@@ -1051,9 +1068,11 @@ TOptional<UEAssist::FConfirmRequest> FAgentOrchestrator::GetPendingConfirmation(
     return bRunning ? Run.PendingConfirm : TOptional<UEAssist::FConfirmRequest>();
 }
 
-void FAgentOrchestrator::AnswerConfirmation(bool bApprove)
+void FAgentOrchestrator::AnswerConfirmation(const FString& RequestKey, bool bApprove)
 {
-    if (!bRunning || !Run.PendingStep.IsSet() || !Run.PendingConfirm.IsSet())
+    // Only an answer to the request on screen counts: a click meant for a request that was replaced meanwhile (asked
+    // again with a new text) is ignored.
+    if (!bRunning || !Run.PendingStep.IsSet() || !Run.PendingConfirm.IsSet() || Run.PendingConfirm->Key() != RequestKey)
     {
         return;
     }
@@ -1074,7 +1093,7 @@ void FAgentOrchestrator::AnswerConfirmation(bool bApprove)
     // Approval of this exact request: the tool runs again, validates again and finds it approved. If the level changed
     // meanwhile, its request text changes too and the user is asked again.
     Run.ApprovedConfirms.Add(Asked.Key());
-    RunAgentTool(Run.Id, MoveTemp(Step));
+    RunAgentTool(Run.Id, MoveTemp(Step), true);
 }
 
 void FAgentOrchestrator::FinishAgentStep(uint64 RunId, FUEAssistAgentStep&& Step, bool bDeclinedByUser)
@@ -1648,9 +1667,11 @@ FUEAssistToolResult FAgentOrchestrator::ExecuteProposal(const FString& TaskId, c
         {
             return Result;
         }
-        const FGuid UndoBefore = UEAssist::Undo::TopId();
-        Result = Tools->ApplyPlan(*Proposal.Plan);
-        RecordChanges(TaskId, UEAssist::Undo::NewSince(UndoBefore));
+        {
+            UEAssist::Undo::FRecorder Recorder;
+            Result = Tools->ApplyPlan(*Proposal.Plan);
+            RecordChanges(TaskId, Recorder.Finish());
+        }
         if (Result.bCancelled)
         {
             return Result;
@@ -1679,9 +1700,12 @@ FUEAssistToolResult FAgentOrchestrator::ExecuteProposal(const FString& TaskId, c
         const int32 Attempt = Record ? ++Record->Attempts : 1;
         Store.Save();
         OnTaskStatus.Broadcast(TaskId, FString::Printf(TEXT("Exécution du script (tentative %d)..."), Attempt));
-        const FGuid UndoBefore = UEAssist::Undo::TopId();
-        const FUEAssistPythonResult Python = UEAssist::Python::Run(Proposal.Script, FString::Printf(TEXT("UE Assist : script %s"), *TaskId));
-        RecordChanges(TaskId, UEAssist::Undo::NewSince(UndoBefore));
+        FUEAssistPythonResult Python;
+        {
+            UEAssist::Undo::FRecorder Recorder;
+            Python = UEAssist::Python::Run(Proposal.Script, FString::Printf(TEXT("UE Assist : script %s"), *TaskId));
+            RecordChanges(TaskId, Recorder.Finish());
+        }
         if (Python.bSuccess)
         {
             Result.bSuccess = true;
@@ -2089,15 +2113,25 @@ void FAgentOrchestrator::RecordChanges(const FString& TaskId, const TArray<FGuid
 {
     if (!Transactions.IsEmpty())
     {
-        TaskChanges.FindOrAdd(TaskId).Append(Transactions);
+        TArray<FGuid>& Changes = TaskChanges.FindOrAdd(TaskId);
+        for (const FGuid& Id : Transactions)
+        {
+            Changes.AddUnique(Id);
+        }
     }
 }
 
 int32 FAgentOrchestrator::CountUndoableChanges(const FString& TaskId) const
 {
-    // A running task is still changing the level: it is undone once it ended (or was cancelled).
+    // A running task is still changing the level: it is undone once it ended (or was cancelled). Only a task that can
+    // really be undone in one go counts, so the button never shows just to refuse.
     const TArray<FGuid>* Changes = TaskChanges.Find(TaskId);
-    return Changes && !(bRunning && Run.TaskId == TaskId) ? UEAssist::Undo::Inspect(*Changes).Applied : 0;
+    if (!Changes || (bRunning && Run.TaskId == TaskId))
+    {
+        return 0;
+    }
+    const UEAssist::Undo::FTaskState State = UEAssist::Undo::Inspect(*Changes);
+    return State.CanUndoAll() ? State.Applied : 0;
 }
 
 FUEAssistToolResult FAgentOrchestrator::UndoTask(const FString& TaskId)

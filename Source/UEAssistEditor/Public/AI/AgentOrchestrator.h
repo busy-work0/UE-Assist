@@ -71,7 +71,8 @@ public:
 
     // Agent step stopped at its confirmation, waiting for Appliquer / Refuser in the panel (the editor stays usable).
     TOptional<UEAssist::FConfirmRequest> GetPendingConfirmation() const;
-    void AnswerConfirmation(bool bApprove);
+    // RequestKey: Key() of the request the user saw; an answer to any other request (already replaced) is ignored.
+    void AnswerConfirmation(const FString& RequestKey, bool bApprove);
 
     // DÉFAIRE LA TÂCHE: the level changes a task made in this editor session (agent steps, applied plan or script),
     // undone in one go while they are the most recent ones.
@@ -199,11 +200,14 @@ private:
     void RunMedia(uint64 RunId);
     void RunAgentStep(uint64 RunId);
     void OnAgentResponse(uint64 RunId, const FUEAssistResponse& Response);
-    // Runs the step's tool; stops at a confirmation (asked in the panel) or ends the step.
-    void RunAgentTool(uint64 RunId, FUEAssistAgentStep&& Step);
+    // Runs the step's tool; stops at a confirmation (asked in the panel) or ends the step. bAfterApproval: run again
+    // once the user approved its request.
+    void RunAgentTool(uint64 RunId, FUEAssistAgentStep&& Step, bool bAfterApproval = false);
     // Reliability evidence, transcript line, then the next step. bDeclinedByUser: refused in the panel.
     void FinishAgentStep(uint64 RunId, FUEAssistAgentStep&& Step, bool bDeclinedByUser);
     void RecordChanges(const FString& TaskId, const TArray<FGuid>& Transactions);
+    // Package of the level the editor writes into (part of a confirmation's identity).
+    static FString CurrentLevelName();
 
     // Proposal pipeline: generate -> parse/validate (bounded retries) -> optional review -> present.
     void Generate(uint64 RunId);

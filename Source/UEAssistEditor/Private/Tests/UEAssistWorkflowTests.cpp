@@ -1085,7 +1085,11 @@ bool FUEAssistMockProvidersTest::RunTest(const FString& Parameters)
         if (Step.PanelAnswer != 0 && State->Orchestrator->GetPendingConfirmation().IsSet())
         {
             State->bAsked = true;
-            State->Orchestrator->AnswerConfirmation(Step.PanelAnswer == 1);
+            const FString Shown = State->Orchestrator->GetPendingConfirmation()->Key();
+            // An answer to another request (already replaced) is ignored; then the one on screen is answered.
+            State->Orchestrator->AnswerConfirmation(Shown + TEXT("autre"), true);
+            TestTrue(FString::Printf(TEXT("%s : réponse à une autre demande ignorée"), Step.Name), State->Orchestrator->GetPendingConfirmation().IsSet());
+            State->Orchestrator->AnswerConfirmation(Shown, Step.PanelAnswer == 1);
             return false;
         }
         const FUEAssistTaskRecord* Record = State->Orchestrator->GetStore().Find(State->CurrentTask);

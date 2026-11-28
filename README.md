@@ -96,7 +96,7 @@ Pour utiliser le plugin dans plusieurs projets sans le recopier, le placer dans 
 
 En `Agent (outils)`, la demande devient un objectif : le modèle choisit un outil, voit le résultat, puis continue jusqu'à la réponse finale (15 étapes max, réglage *Agent*). Le déroulé s'affiche dans la sortie : `[n] réflexion -> appel <- résultat`.
 
-Chaque écriture de l'agent est demandée **dans le panneau**, sans fenêtre bloquante : un encadré montre exactement ce qui va changer, avec `Appliquer` et `Refuser`. L'éditeur reste utilisable pendant que l'agent attend (une notification le signale si le panneau est caché) ; si le niveau change entre-temps, la question est reposée avec le nouveau texte. Après la tâche, ou après `ANNULER`, **`DÉFAIRE LA TÂCHE`** défait en une fois toutes ses modifications du niveau, tant que ce sont les plus récentes : sinon rien n'est touché et le panneau dit pourquoi. Ctrl+Y les refait. Le même bouton sert pour un plan ou un script appliqué, et l'Historique a une action `Défaire`, pendant la session de l'éditeur en cours.
+Chaque écriture de l'agent est demandée **dans le panneau**, sans fenêtre bloquante : un encadré montre en entier ce qui va changer et dans quel niveau, avec `Appliquer` et `Refuser`. L'éditeur reste utilisable pendant que l'agent attend (une notification le signale si le panneau est caché) ; si ce qui est visé change entre-temps, ou si un autre niveau est ouvert, la question est reposée avec le nouveau texte. Après la tâche, ou après `ANNULER`, **`DÉFAIRE LA TÂCHE`** défait en une fois toutes ses modifications du niveau, tant que ce sont les plus récentes : sinon rien n'est touché et le panneau dit pourquoi. Ctrl+Y les refait une à une. Le même bouton sert pour un plan ou un script appliqué, et l'Historique a une action `Défaire`, pendant la session de l'éditeur en cours.
 
 | Outils | Effet | Contrôle |
 |---|---|---|
@@ -105,7 +105,7 @@ Chaque écriture de l'agent est demandée **dans le panneau**, sans fenêtre blo
 | `transform_actor`, `delete_actor` | déplacer / tourner / mettre à l'échelle, supprimer | idem ; suppression toujours confirmée et soumise à la règle « suppressions » |
 | outils de niveau (`place_grid`, `setup_lighting`...) | les outils typés des plans d'actions | validation et confirmation des plans |
 | `run_python` | tout ce que l'API Python de l'éditeur permet (assets, matériaux, géométrie procédurale...) | règle « scripts Python », script affiché, toujours confirmé s'il contient un motif risqué |
-| `console_command` | commandes console (`stat`, `r.*`...) | toujours confirmé ; `quit`, `open`, enchaînements... interdits |
+| `console_command` | commandes console (`stat`, `r.*`...) | toujours confirmé ; `quit`, `open`, `transaction`, enchaînements... interdits |
 
 Le moteur de l'agent est conçu pour rester fiable avec un modèle local :
 - chaque réponse est un JSON **contraint par un schéma** (une variante par outil, arguments fermés) : le modèle ne peut ni inventer un outil ni oublier un argument ;
@@ -232,7 +232,7 @@ Piste expérimentale : le « cerveau » dans un service Python externe, Unreal n
 
 - Fournisseurs en ligne, Meshy et Seedance testés uniquement contre le serveur simulé : formats d'API à confirmer avec une vraie clé.
 - Pas de PDF en local (exporter en texte) ; pas de vidéo ni de 3D en local.
-- Agent : il n'écrit que dans les niveaux placés sous les racines autorisées (à élargir dans les règles du projet pour tes vrais niveaux) ; chaque écriture est une transaction séparée (Ctrl+Z annule une étape, `DÉFAIRE LA TÂCHE` toute la tâche, jusqu'à la fermeture de l'éditeur) ; avec un gros modèle local partiellement en RAM, une étape peut prendre plusieurs minutes.
+- Agent : il n'écrit que dans les niveaux placés sous les racines autorisées (à élargir dans les règles du projet pour tes vrais niveaux) ; chaque écriture est une transaction séparée (Ctrl+Z annule une étape, `DÉFAIRE LA TÂCHE` toute la tâche, tant que l'éditeur reste ouvert et qu'aucun autre niveau n'est ouvert, ce qui vide l'historique d'annulation) ; avec un gros modèle local partiellement en RAM, une étape peut prendre plusieurs minutes.
 - Image locale : un processus par image, le modèle image est rechargé à chaque génération.
 - L'estimation de VRAM de l'assistant utilise `nvidia-smi` : sur une carte AMD ou Intel elle annonce le CPU, alors qu'au chargement le build Vulkan voit la carte. Le build Vulkan n'a été essayé que sur une carte NVIDIA.
 - Le coût des lectures de cache est estimé à 10 % du prix d'entrée, quel que soit le modèle.
@@ -380,7 +380,7 @@ To use the plugin in several projects without copying it, put it in `Engine/Plug
 
 In `Agent (outils)`, the request becomes a goal: the model picks a tool, sees the result, and goes on until its final answer (15 steps max, *Agent* setting). The run is shown in the output: `[n] thought -> call <- result`.
 
-Every agent write is asked **in the panel**, with no blocking dialog: a box shows exactly what will change, with `Appliquer` (apply) and `Refuser` (refuse). The editor stays usable while the agent waits (a notification says so when the panel is hidden); if the level changes meanwhile, the question is asked again with the new text. After the task, or after `ANNULER`, **`DÉFAIRE LA TÂCHE`** (undo the task) undoes all its level changes at once, as long as they are the most recent ones: otherwise nothing is touched and the panel says why. Ctrl+Y redoes them. The same button works for an applied plan or script, and the history has a `Défaire` (undo) action, during the current editor session.
+Every agent write is asked **in the panel**, with no blocking dialog: a box shows in full what will change and in which level, with `Appliquer` (apply) and `Refuser` (refuse). The editor stays usable while the agent waits (a notification says so when the panel is hidden); if its target changes meanwhile, or another level is opened, the question is asked again with the new text. After the task, or after `ANNULER`, **`DÉFAIRE LA TÂCHE`** (undo the task) undoes all its level changes at once, as long as they are the most recent ones: otherwise nothing is touched and the panel says why. Ctrl+Y redoes them one at a time. The same button works for an applied plan or script, and the history has a `Défaire` (undo) action, during the current editor session.
 
 | Tools | Effect | Control |
 |---|---|---|
@@ -389,7 +389,7 @@ Every agent write is asked **in the panel**, with no blocking dialog: a box show
 | `transform_actor`, `delete_actor` | move / rotate / scale, delete | same; deletion always confirmed and subject to the deletion rule |
 | level tools (`place_grid`, `setup_lighting`...) | the typed tools of action plans | plan validation and confirmation |
 | `run_python` | anything the editor Python API allows (assets, materials, procedural geometry...) | Python rule, script shown, always confirmed when it has a risky pattern |
-| `console_command` | console commands (`stat`, `r.*`...) | always confirmed; `quit`, `open`, chaining... forbidden |
+| `console_command` | console commands (`stat`, `r.*`...) | always confirmed; `quit`, `open`, `transaction`, chaining... forbidden |
 
 The agent engine is built to stay reliable with a local model:
 - each answer is JSON **constrained by a schema** (one variant per tool, closed arguments): the model cannot invent a tool or drop an argument;
@@ -516,7 +516,7 @@ Experimental: the "brain" lives in an external Python service; Unreal only runs 
 
 - Online providers, Meshy and Seedance are tested against the mock server only: API formats still to be confirmed with a real key.
 - No PDF locally (export to text); no local video or 3D.
-- Agent: it only writes in levels under the allowed roots (widen them in the project rules for your real levels); each write is its own transaction (Ctrl+Z undoes one step, `DÉFAIRE LA TÂCHE` the whole task, until the editor is closed); with a large local model partly in RAM, one step can take several minutes.
+- Agent: it only writes in levels under the allowed roots (widen them in the project rules for your real levels); each write is its own transaction (Ctrl+Z undoes one step, `DÉFAIRE LA TÂCHE` the whole task, as long as the editor stays open and no other level is opened, which clears the undo history); with a large local model partly in RAM, one step can take several minutes.
 - Local images: one process per image, the image model is reloaded for each generation.
 - The setup assistant's VRAM estimate uses `nvidia-smi`: on an AMD or Intel card it reports CPU, while at load time the Vulkan build does see the card. The Vulkan build has only been tried on an NVIDIA card.
 - Cache read cost is estimated at 10 % of the input price, whatever the model.

@@ -259,6 +259,12 @@ void SUEAssistPanel::Construct(const FArguments& InArgs)
                 ]
             ]
 
+            // Above both views: the agent's question stays in sight from the history too.
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
+            [
+                BuildConfirmBox()
+            ]
+
             + SVerticalBox::Slot().FillHeight(1.0f)
             [
                 SNew(SWidgetSwitcher)
@@ -291,6 +297,68 @@ void SUEAssistPanel::Construct(const FArguments& InArgs)
     RefreshHistory();
     RefreshStatusLines();
     RegisterActiveTimer(0.1f, FWidgetActiveTimerDelegate::CreateSP(this, &SUEAssistPanel::OnTimer));
+}
+
+TSharedRef<SWidget> SUEAssistPanel::BuildConfirmBox()
+{
+    // The agent waits for the user: its whole request, answered here (no modal dialog, the editor stays usable). The
+    // buttons wake up a moment after a request appears, so a click meant for the previous one cannot approve it.
+    auto CanAnswer = [this]() { return PendingConfirm.IsSet() && FPlatformTime::Seconds() - PendingShownAt >= 0.5; };
+    return SNew(SBorder)
+        .Visibility_Lambda([this]() { return PendingConfirm.IsSet() ? EVisibility::Visible : EVisibility::Collapsed; })
+        .BorderImage(FAppStyle::GetBrush("ToolPanel.GroupBorder"))
+        .BorderBackgroundColor(FLinearColor(1.0f, 0.75f, 0.3f))
+        .Padding(8.0f)
+        [
+            SNew(SVerticalBox)
+            + SVerticalBox::Slot().AutoHeight()
+            [
+                SNew(STextBlock)
+                .Text_Lambda([this]()
+                {
+                    return FText::FromString(!PendingConfirm.IsSet() ? FString() : FString::Printf(TEXT("À confirmer (%s) : %s"), *Orchestrator->GetCurrentTaskId(), *PendingConfirm->Title));
+                })
+                .Font(FAppStyle::GetFontStyle("SmallFontBold"))
+                .AutoWrapText(true)
+            ]
+            + SVerticalBox::Slot().AutoHeight()
+            [
+                SNew(STextBlock)
+                .Text_Lambda([this]() { return FText::FromString(PendingConfirm.IsSet() && !PendingConfirm->Level.IsEmpty() ? TEXT("Niveau : ") + PendingConfirm->Level : FString()); })
+                .ColorAndOpacity(FSlateColor::UseSubduedForeground())
+            ]
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 4)
+            [
+                SNew(SBox).MaxDesiredHeight(220.0f)
+                [
+                    SNew(SScrollBox)
+                    + SScrollBox::Slot()
+                    [
+                        SNew(STextBlock)
+                        .Text_Lambda([this]() { return FText::FromString(PendingConfirm.IsSet() ? PendingConfirm->Message : FString()); })
+                        .AutoWrapText(true)
+                    ]
+                ]
+            ]
+            + SVerticalBox::Slot().AutoHeight()
+            [
+                SNew(SHorizontalBox)
+                + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 6, 0)
+                [
+                    MakeButton(LOCTEXT("ConfirmYes", "Appliquer"), LOCTEXT("ConfirmYesTip", "Fait exactement ce qui est décrit. Annulable avec Ctrl+Z, sauf les commandes console et les sauvegardes."),
+                        FOnClicked::CreateSP(this, &SUEAssistPanel::OnConfirmAnswered, true), TAttribute<bool>::CreateLambda(CanAnswer))
+                ]
+                + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 6, 0)
+                [
+                    MakeButton(LOCTEXT("ConfirmNo", "Refuser"), LOCTEXT("ConfirmNoTip", "Rien n'est fait ; l'agent en est informé et continue autrement."),
+                        FOnClicked::CreateSP(this, &SUEAssistPanel::OnConfirmAnswered, false), TAttribute<bool>::CreateLambda(CanAnswer))
+                ]
+                + SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
+                [
+                    SNew(STextBlock).Text(LOCTEXT("ConfirmHint", "ANNULER arrête la tâche.")).ColorAndOpacity(FSlateColor::UseSubduedForeground())
+                ]
+            ]
+        ];
 }
 
 TSharedRef<SWidget> SUEAssistPanel::BuildTaskView()
@@ -385,59 +453,8 @@ TSharedRef<SWidget> SUEAssistPanel::BuildTaskView()
                 [
                     SNew(SButton)
                     .Text_Lambda([this]() { return FText::Format(LOCTEXT("UndoTask", "DÉFAIRE LA TÂCHE ({0})"), FocusUndoable); })
-                    .ToolTipText(LOCTEXT("UndoTaskTip", "Défait en une fois les modifications du niveau faites par cette tâche (étapes de l'agent, plan ou script appliqué), tant qu'elles sont les plus récentes. Ctrl+Y pour refaire."))
+                    .ToolTipText(LOCTEXT("UndoTaskTip", "Défait en une fois les modifications du niveau faites par cette tâche (étapes de l'agent, plan ou script appliqué), tant qu'elles sont les plus récentes. Ctrl+Y les refait une à une."))
                     .OnClicked(this, &SUEAssistPanel::OnUndoTaskClicked)
-                ]
-            ]
-        ]
-
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
-        [
-            // The agent waits for the user: its exact request, answered here (no modal dialog, the editor stays usable).
-            SNew(SBorder)
-            .Visibility_Lambda([this]() { return PendingConfirm.IsSet() ? EVisibility::Visible : EVisibility::Collapsed; })
-            .BorderImage(FAppStyle::GetBrush("ToolPanel.GroupBorder"))
-            .BorderBackgroundColor(FLinearColor(1.0f, 0.75f, 0.3f))
-            .Padding(8.0f)
-            [
-                SNew(SVerticalBox)
-                + SVerticalBox::Slot().AutoHeight()
-                [
-                    SNew(STextBlock)
-                    .Text_Lambda([this]() { return FText::FromString(PendingConfirm.IsSet() ? TEXT("À confirmer : ") + PendingConfirm->Title : FString()); })
-                    .Font(FAppStyle::GetFontStyle("SmallFontBold"))
-                    .AutoWrapText(true)
-                ]
-                + SVerticalBox::Slot().AutoHeight().Padding(0, 4)
-                [
-                    SNew(SBox).MaxDesiredHeight(180.0f)
-                    [
-                        SNew(SScrollBox)
-                        + SScrollBox::Slot()
-                        [
-                            SNew(STextBlock)
-                            .Text_Lambda([this]() { return FText::FromString(PendingConfirm.IsSet() ? PendingConfirm->Message : FString()); })
-                            .AutoWrapText(true)
-                        ]
-                    ]
-                ]
-                + SVerticalBox::Slot().AutoHeight()
-                [
-                    SNew(SHorizontalBox)
-                    + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 6, 0)
-                    [
-                        MakeButton(LOCTEXT("ConfirmYes", "Appliquer"), LOCTEXT("ConfirmYesTip", "Fait exactement ce qui est décrit, dans une transaction annulable."),
-                            FOnClicked::CreateSP(this, &SUEAssistPanel::OnConfirmAnswered, true))
-                    ]
-                    + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 6, 0)
-                    [
-                        MakeButton(LOCTEXT("ConfirmNo", "Refuser"), LOCTEXT("ConfirmNoTip", "Rien n'est fait ; l'agent en est informé et continue autrement."),
-                            FOnClicked::CreateSP(this, &SUEAssistPanel::OnConfirmAnswered, false))
-                    ]
-                    + SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
-                    [
-                        SNew(STextBlock).Text(LOCTEXT("ConfirmHint", "ANNULER arrête la tâche.")).ColorAndOpacity(FSlateColor::UseSubduedForeground())
-                    ]
                 ]
             ]
         ]
@@ -606,7 +623,7 @@ TSharedRef<ITableRow> SUEAssistPanel::MakeHistoryRow(FUEAssistHistoryRowPtr Item
     }
     if (Orchestrator->CountUndoableChanges(TaskId) > 0)
     {
-        AddAction(LOCTEXT("UndoTaskRow", "Défaire"), LOCTEXT("UndoTaskRowTip", "Défait en une fois les modifications du niveau faites par cette tâche, tant qu'elles sont les plus récentes. Ctrl+Y pour refaire."), [WeakThis, TaskId]()
+        AddAction(LOCTEXT("UndoTaskRow", "Défaire"), LOCTEXT("UndoTaskRowTip", "Défait en une fois les modifications du niveau faites par cette tâche, tant qu'elles sont les plus récentes. Ctrl+Y les refait une à une."), [WeakThis, TaskId]()
         {
             if (const TSharedPtr<SUEAssistPanel> Self = WeakThis.Pin())
             {
@@ -1150,11 +1167,13 @@ FReply SUEAssistPanel::OnCancelClicked()
 
 FReply SUEAssistPanel::OnConfirmAnswered(bool bApprove)
 {
-    if (Orchestrator.IsValid())
+    if (Orchestrator.IsValid() && PendingConfirm.IsSet())
     {
-        // Hidden at once (one answer per request); a new request shows up at the next refresh.
+        // The answer names the request on screen; hidden at once (one answer per request), a new request shows up at
+        // the next refresh.
+        const FString Key = PendingConfirm->Key();
         PendingConfirm.Reset();
-        Orchestrator->AnswerConfirmation(bApprove);
+        Orchestrator->AnswerConfirmation(Key, bApprove);
     }
     return FReply::Handled();
 }
@@ -1440,6 +1459,13 @@ void SUEAssistPanel::ClearOutput()
 EActiveTimerReturnType SUEAssistPanel::OnTimer(double CurrentTime, float DeltaTime)
 {
     PendingConfirm = Orchestrator.IsValid() ? Orchestrator->GetPendingConfirmation() : TOptional<UEAssist::FConfirmRequest>();
+    const FString ShownKey = PendingConfirm.IsSet() ? PendingConfirm->Key() : FString();
+    if (ShownKey != PendingShownKey)
+    {
+        // A new request: its buttons wait a moment (see BuildConfirmBox).
+        PendingShownKey = ShownKey;
+        PendingShownAt = FPlatformTime::Seconds();
+    }
     // Output is redrawn at most 10 times per second instead of once per streamed token.
     if (bOutputDirty && OutputBox.IsValid())
     {

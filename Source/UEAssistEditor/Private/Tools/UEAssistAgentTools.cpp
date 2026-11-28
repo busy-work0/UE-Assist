@@ -171,7 +171,8 @@ FString FUEAssistAgentTools::RunExtensionTool(const FString& Tool, const TShared
     }
     // Writes of an extension follow the same rules as the built-in tools: confirmation and one undoable transaction.
     bOutError = true;
-    const FString Call = UEAssist::Agent::DescribeCall(Tool, Args, 2000);
+    // The whole call: what the user approves is exactly what runs.
+    const FString Call = UEAssist::Agent::DescribeCall(Tool, Args, 1000000);
     if (!ConfirmWrite(FString::Printf(TEXT("Outil d'extension : %s"), *ExtensionOfTool.FindRef(Tool)), Call, false))
     {
         return TEXT("Refused by the user.");
@@ -289,9 +290,10 @@ bool FUEAssistAgentTools::CanWriteLevel(FString& OutReason) const
 bool FUEAssistAgentTools::ConfirmWrite(const FString& Title, const FString& Detail, bool bAlways) const
 {
     // Every agent write is confirmed, whatever the rule preset: what the agent reads (files, names, attachments)
-    // may contain injected instructions, so the user stays the last check.
+    // may contain injected instructions, so the user stays the last check. Never shortened: what the user approves is
+    // exactly what runs (the panel scrolls).
     (void)bAlways;
-    return UEAssist::Confirm(FText::FromString(Title), FText::FromString(TEXT("L'agent UE Assist demande :\n\n") + Detail.Left(4000)));
+    return UEAssist::Confirm(FText::FromString(Title), FText::FromString(TEXT("L'agent UE Assist demande :\n\n") + Detail));
 }
 
 // --- Read tools -----------------------------------------------------------------------------------------------------
@@ -478,7 +480,7 @@ FString FUEAssistAgentTools::SetProperty(const FString& ActorName, const FString
         return Reason + TEXT(" Use get_actor to see the editable properties.");
     }
     const FString Before = UEAssist::Reflection::GetValueText(Target);
-    if (!ConfirmWrite(TEXT("Modifier une propriété"), FString::Printf(TEXT("%s : %s\n%s\n-> %s"), *Actor->GetActorLabel(), *Property, *Before.Left(500), *Value.Left(500)), false))
+    if (!ConfirmWrite(TEXT("Modifier une propriété"), FString::Printf(TEXT("%s : %s\n%s\n-> %s"), *Actor->GetActorLabel(), *Property, *Before, *Value), false))
     {
         return TEXT("Refused by the user.");
     }
@@ -617,7 +619,7 @@ FString FUEAssistAgentTools::RunPython(const FString& Summary, const FString& Sc
 bool FUEAssistAgentTools::IsBlockedConsoleCommand(const FString& Command)
 {
     const FString Lower = Command.TrimStartAndEnd().ToLower();
-    for (const TCHAR* Blocked : { TEXT("quit"), TEXT("exit"), TEXT("crash"), TEXT("debug "), TEXT("forcegc"), TEXT("obj "), TEXT("open "), TEXT("travel"), TEXT("servertravel"), TEXT("shutdown") })
+    for (const TCHAR* Blocked : { TEXT("quit"), TEXT("exit"), TEXT("crash"), TEXT("debug "), TEXT("forcegc"), TEXT("obj "), TEXT("open "), TEXT("travel"), TEXT("servertravel"), TEXT("shutdown"), TEXT("transaction") })
     {
         if (Lower == FString(Blocked).TrimEnd() || Lower.StartsWith(Blocked))
         {
@@ -632,7 +634,7 @@ FString FUEAssistAgentTools::RunConsole(const FString& Command, bool& bOutError,
     bOutError = true;
     if (IsBlockedConsoleCommand(Command))
     {
-        return TEXT("This console command is not allowed for the agent (exit, crash, map travel, object debugging, chaining).");
+        return TEXT("This console command is not allowed for the agent (exit, crash, map travel, object debugging, undo history, chaining).");
     }
     if (!GEditor || !EditorWorld())
     {
